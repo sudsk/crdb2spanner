@@ -17,7 +17,9 @@ Google Cloud offers a guided, minimal-downtime path for MySQL/PostgreSQL → Spa
 - **CockroachDB changefeeds** as the CDC source, replacing Datastream
 - **No changes to the source database.** The tool reads the source as it is: no primary-key type changes, no added columns, no triggers. CockroachDB-specific constructs (hidden `rowid`, `unique_rowid()`, hash-sharded keys, `REGIONAL BY ROW`, expression indexes) are handled on the Spanner side.
 
-## Quick start (local, no cloud cost)
+## Try it locally (demo and self-test)
+
+Runs the whole flow on one machine against throwaway databases in Docker: a sample CockroachDB and the Spanner emulator. Use it to see how the tool works, or to check a change to the tool before using it on real databases. It costs nothing and touches no GCP resources. For real migrations, see [Usage](#usage) and the [GCP runbook](docs/gcp-runbook.md).
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -28,7 +30,7 @@ pytest -q                      # unit + DirectRunner tests, no containers needed
 ./scripts/e2e_multiregion.sh   # 3-region CockroachDB: REGIONAL BY ROW / GLOBAL / BY TABLE
 ```
 
-See [docs/test-environment.md](docs/test-environment.md) for the VM setup, the sample databases and how to move to real GCP.
+See [docs/test-environment.md](docs/test-environment.md) for the machine setup and the sample databases.
 
 ## Test status
 
