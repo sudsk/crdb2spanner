@@ -77,14 +77,16 @@ See [docs/test-environment.md](docs/test-environment.md) for the VM setup, the s
 
 Everything is driven by one **job YAML** per source database (`source`, `target`, snapshot and CDC locations, apply settings; see `examples/job.local.yaml` and `examples/job.gcp.yaml`). Each command reads it with `-c`, and keeps its artefacts and state in `.local/jobs/<job_id>/` (`mapping.json`, DDL files, `snapshot.json` with T0, changefeed IDs). Commands can be run one at a time and re-run.
 
+Pick the entry point that matches your starting position:
+
 | You want to | Entry point |
 |---|---|
 | See what a database needs before migrating it | [1. Assess](#1-assess) |
 | Migrate a database, creating the Spanner schema (first environment, e.g. DEV) | [2. Full migration](#2-full-migration) |
 | Load and replicate into a schema that's already installed (DDL promoted to UAT/PROD, or applied by a DBA pipeline) | [3. Data only](#3-data-only-schema-already-installed) |
-| Run, watch, pause or restart replication | [4. Running CDC](#4-running-cdc) |
-| Switch the application to Spanner | [5. Cutover](#5-cutover) |
-| Reload a table or start again | [6. Re-running and recovery](#6-re-running-and-recovery) |
+| Replicate changes only: the target already holds the data up to a known point in time | [4. CDC only](#4-cdc-only-data-already-loaded) |
+
+Entry points 2–4 then share the same operations: [operating CDC](#operating-cdc), [cutover](#cutover) and [re-running and recovery](#re-running-and-recovery).
 
 ### 1. Assess
 
@@ -112,10 +114,10 @@ crdb2spanner validate -c $CFG --as-of <T0>                     # exact compare a
 crdb2spanner schema apply -c $CFG --phase indexes             # after the load: each index built once
 
 crdb2spanner changefeed create -c $CFG                         # one per table, cursor = T0: no gap, no overlap
-crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>   # streaming; see 4
+crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>   # streaming; see Operating CDC
 crdb2spanner validate -c $CFG                                  # any time while replicating
 
-# cutover: see 5, then
+# cutover (see Cutover), then
 crdb2spanner schema apply -c $CFG --phase post                # foreign keys, CHECK constraints, TTL
 ```
 
@@ -137,7 +139,7 @@ crdb2spanner sequences sync -c $CFG                  # promoted skip ranges -> t
 crdb2spanner changefeed create -c $CFG
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
 
-# cutover: see 5, then
+# cutover (see Cutover), then
 crdb2spanner schema apply -c $CFG --phase fk_readd   # the foreign keys dropped by the delta
 ```
 
@@ -150,7 +152,29 @@ crdb2spanner schema apply -c $CFG --phase fk_readd   # the foreign keys dropped 
   It writes `ddl_delta.sql` (apply before loading) and `ddl_fk_readd.sql` (apply after cutover). Foreign keys that aren't in this job's generated DDL are dropped too, and reported so you can add them back from your own DDL.
 - **Sequences:** `SKIP RANGE` in promoted DDL was computed from the DEV source. `sequences sync` recomputes it from this environment's current values. Run it after the load and again at cutover.
 
-### 4. Running CDC
+### 4. CDC only (data already loaded)
+
+For a target that already holds the data as of a known CockroachDB timestamp: loaded by another tool (for example Google's bulk-load template), restored from a backup, or left by an earlier run. Only the changes from that point are replicated.
+
+```bash
+crdb2spanner convert -c $CFG                # mapping.json for this source (applies nothing)
+crdb2spanner schema check -c $CFG           # target schema matches the mapping; shadow tables, FK drops
+crdb2spanner schema apply -c $CFG --phase delta
+crdb2spanner changefeed create -c $CFG --cursor <HLC>     # the timestamp the loaded data corresponds to
+crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
+crdb2spanner validate -c $CFG
+crdb2spanner sequences sync -c $CFG
+```
+
+- **The cursor must match the loaded data.** A later cursor loses every change in between, and nothing reports it until `validate` does. An earlier cursor is safe: changes already in the target are applied again, and the newest version of each row still wins.
+- **Getting the timestamp:** for an `EXPORT` or `BACKUP` it's the `AS OF SYSTEM TIME` you used; for anything else, take `SELECT cluster_logical_timestamp();` just *before* the load starts reading (the earlier-is-safe rule).
+- **The cursor has to be inside the source's garbage-collection window** (`gc.ttlseconds`, often 4 hours or 25 hours); CockroachDB rejects an older one. For a load that took longer, use entry point 3 instead.
+- **The loaded keys must match the mapping.** CDC finds rows by the keys this tool would write. That holds when another loader copied key values as-is, but not for keys the tool transforms: tables without a primary key (hidden `rowid`, stored bit-reversed) and renamed or retyped key columns. Check those tables with `validate` before relying on CDC.
+- **Strict mode:** replication runs with the shadow tables from `ddl_delta.sql`. They start empty, so the first change to each row is always applied.
+
+## Operations
+
+### Operating CDC
 
 `changefeed create` starts one CockroachDB changefeed per table at `cursor = T0` (`WITH diff` for tables keyed by a natural key). `replicate` applies the changes to Spanner:
 
@@ -170,7 +194,7 @@ crdb2spanner schema apply -c $CFG --phase fk_readd   # the foreign keys dropped 
   crdb2spanner changefeed create -c $CFG -t <table> --cursor <high_water_timestamp>   # SHOW CHANGEFEED JOB <id>
   ```
 
-### 5. Cutover
+### Cutover
 
 1. Stop application writes to CockroachDB.
 2. Note the freeze point: `SELECT cluster_logical_timestamp();` on CockroachDB.
@@ -179,11 +203,11 @@ crdb2spanner schema apply -c $CFG --phase fk_readd   # the foreign keys dropped 
 5. `crdb2spanner sequences sync -c $CFG`: skip ranges from the final source values.
 6. Drain the replicate job; cancel the changefeeds (`changefeed cancel`).
 7. Switch the application to Spanner.
-8. `schema apply --phase post` (full migration) or `--phase fk_readd` (data only).
+8. `schema apply --phase post` (full migration) or `--phase fk_readd` (data only, CDC only).
 
 Downtime is the write freeze in steps 1–7, usually minutes.
 
-### 6. Re-running and recovery
+### Re-running and recovery
 
 ```bash
 crdb2spanner changefeed cancel -c $CFG [-t <table>]          # stop changefeeds (all or some tables)
@@ -196,7 +220,7 @@ crdb2spanner status            -c $CFG                       # job phase, T0, ch
 - **One table:** limit the job to it with `tables: [<table>]` in the job YAML (`snapshot` and `load` follow the YAML; most other commands also take `-t`), then the same sequence.
 - A snapshot must be taken and its changefeeds created within the source's garbage-collection window (`gc.ttlseconds`); `snapshot` warns when it is short.
 
-### Command reference
+## Command reference
 
 ```bash
 crdb2spanner assess   -c $CFG                                     # catalog.json, assessment.md/.json
