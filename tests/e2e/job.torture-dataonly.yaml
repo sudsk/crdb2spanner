@@ -1,0 +1,39 @@
+# Data-only torture job: the Spanner schema is installed beforehand (DDL promoted from the main job,
+# as from DEV to UAT/PROD), then schema check -> delta -> snapshot -> load -> sequences sync -> FK re-add.
+job_id: torture-dataonly
+work_dir: ./.local/jobs
+
+source:
+  database: torture
+  dsn: postgresql://root@localhost:26257/torture?sslmode=disable
+
+target:
+  project: local-project
+  instance: local-instance
+  database: torture_dataonly
+  emulator_host: localhost:9010
+
+exclude_tables: [wide_families, places]   # probes - see job.torture-probes.yaml
+
+uuid_native: true      # Spanner native uuid; set false if your emulator version rejects the uuid type
+primary_key_overrides:
+  job_execution_params: [job_execution_id, key_name]   # natural key instead of the hidden rowid
+# rename_columns: {"messages._id": "message_id"}       # default rule gives id_
+
+snapshot:
+  export_uri: nodelocal://1/torture-dataonly/snapshot
+  read_path: ./.local/extern/torture-dataonly/snapshot
+
+cdc:
+  sink: files
+  files_sink_uri: nodelocal://1/torture-dataonly/cdc
+  files_read_path: ./.local/extern/torture-dataonly/cdc
+  resolved_interval: 5s
+  min_checkpoint_frequency: 5s
+
+apply:
+  mode: strict
+  num_shards: 8
+  batch_size: 200
+  max_batch_latency_s: 2
+  dlq_path: ./.local/dlq/torture-dataonly

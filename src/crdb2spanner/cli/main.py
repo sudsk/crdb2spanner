@@ -27,6 +27,8 @@ dev_app = typer.Typer(no_args_is_help=True, help="Local test-environment helpers
 pubsub_app = typer.Typer(no_args_is_help=True, help="Pub/Sub topics and subscriptions for CDC")
 app.add_typer(cf_app, name="changefeed")
 app.add_typer(schema_app, name="schema")
+seq_app = typer.Typer(no_args_is_help=True, help="Spanner sequences vs migrated keys")
+app.add_typer(seq_app, name="sequences")
 app.add_typer(dev_app, name="dev")
 app.add_typer(pubsub_app, name="pubsub")
 
@@ -109,7 +111,8 @@ def convert(config: Path = ConfigOpt,
 
 @schema_app.command("apply")
 def schema_apply(config: Path = ConfigOpt,
-                 phase: str = typer.Option("tables", help="tables | indexes | post"),
+                 phase: str = typer.Option("tables", help="tables | indexes | post | delta | fk_readd "
+                                                          "(delta / fk_readd come from `schema check`)"),
                  create_database: bool = typer.Option(False, help="create the PG-dialect DB if missing")):
     """Apply a DDL phase to Spanner."""
     from ..spanner.admin import apply_ddl, ensure_database, split_ddl
@@ -117,9 +120,85 @@ def schema_apply(config: Path = ConfigOpt,
     cfg, jd, st = _ctx(config)
     if create_database and ensure_database(cfg.target):
         typer.echo(f"created PostgreSQL-dialect database {cfg.target.database}")
-    apply_ddl(cfg.target, split_ddl((jd / f"ddl_{phase}.sql").read_text()), log=typer.echo)
-    next_phase = {"tables": "SCHEMA_APPLIED", "indexes": "INDEXES_APPLIED"}.get(phase, st.phase)
+    f = jd / f"ddl_{phase}.sql"
+    if not f.exists():
+        hint = "schema check" if phase in ("delta", "fk_readd") else "convert"
+        raise typer.BadParameter(f"{f} not found - run `crdb2spanner {hint}` first")
+    apply_ddl(cfg.target, split_ddl(f.read_text()), log=typer.echo)
+    next_phase = {"tables": "SCHEMA_APPLIED", "indexes": "INDEXES_APPLIED", "delta": "SCHEMA_APPLIED"
+                  }.get(phase, st.phase)
     st.advance(jd, next_phase, ddl_phase=phase)
+
+
+@schema_app.command("check")
+def schema_check(config: Path = ConfigOpt):
+    """Compare this job's mapping with an existing Spanner schema (data-only path).
+
+    Writes ddl_delta.sql (missing shadow tables, FK drops - apply before loading) and
+    ddl_fk_readd.sql (FKs to add back after cutover). Exit code 1 on blockers."""
+    from ..crdb import connect
+    from ..spanner.admin import _client, split_ddl
+    from ..spanner.check import check, read_live_schema
+    from ..spanner.sequences import plan
+
+    cfg, jd, st = _ctx(config)
+    mapping = _mapping(jd)
+    mapping.tables = [t for t in mapping.tables if cfg.selects(t.source)]
+    db = _client(cfg.target).instance(cfg.target.instance).database(cfg.target.database)
+    if not db.exists():
+        raise typer.BadParameter(f"Spanner database {cfg.target.database} does not exist")
+    live = read_live_schema(db)
+    read = lambda n: split_ddl((jd / n).read_text()) if (jd / n).exists() else []  # noqa: E731
+    res = check(mapping, live, read("ddl_tables.sql"), read("ddl_post.sql"), strict=cfg.apply.mode == "strict")
+    with connect(cfg.source.resolve_dsn()) as conn:
+        for p in plan(mapping, live.sequences, conn, cfg.source.schema):
+            if p.change:
+                res.add("warning", None, f"sequence {p.name}: skip range up to {p.current} but {p.note} needs "
+                        f"{p.required} - run `crdb2spanner sequences sync` (after the load, and at cutover)")
+    (jd / "ddl_delta.sql").write_text("".join(s.rstrip(";") + ";\n\n" for s in res.delta_ddl))
+    (jd / "ddl_fk_readd.sql").write_text("".join(s.rstrip(";") + ";\n\n" for s in res.fk_readd_ddl))
+    order = {"blocker": 0, "warning": 1, "info": 2}
+    for f in sorted(res.findings, key=lambda f: (order[f.severity], f.table or "")):
+        color = {"blocker": "red", "warning": "yellow"}.get(f.severity)
+        typer.secho(f"{f.severity.upper():8} {f.table or '-':24} {f.message}", fg=color)
+    n = {s: sum(f.severity == s for f in res.findings) for s in order}
+    typer.echo(f"{n['blocker']} blocker(s), {n['warning']} warning(s); ddl_delta.sql: {len(res.delta_ddl)} "
+               f"statement(s), ddl_fk_readd.sql: {len(res.fk_readd_ddl)} -> {jd}")
+    if not res.ok:
+        raise typer.Exit(1)
+
+
+@seq_app.command("sync")
+def sequences_sync(config: Path = ConfigOpt,
+                   dry_run: bool = typer.Option(False, "--dry-run", help="show the changes, apply nothing")):
+    """Widen each sequence's SKIP RANGE to cover the source's current values (DMS-style sequence step).
+
+    Run after the bulk load in a promoted environment, and at cutover after writes are frozen.
+    Only ever widens a range, so it is safe to re-run."""
+    from ..crdb import connect
+    from ..spanner.admin import _client
+    from ..spanner.sequences import alter_statements, live_sequences, plan
+
+    cfg, jd, st = _ctx(config)
+    mapping = _mapping(jd)
+    db = _client(cfg.target).instance(cfg.target.instance).database(cfg.target.database)
+    live = live_sequences(list(db.ddl_statements))
+    with connect(cfg.source.resolve_dsn()) as conn:
+        plans = plan(mapping, live, conn, cfg.source.schema)
+    for p in plans:
+        action = (f"SKIP RANGE 1 {p.current} -> 1 {p.required}" if p.change
+                  else "ok" if p.required is not None else "nothing to do")
+        typer.echo(f"{p.name:40} {p.kind:12} {action:45} ({p.note})")
+    stmts = alter_statements(plans)
+    if not stmts:
+        typer.echo("all sequences already clear of the source values")
+        return
+    if dry_run:
+        typer.echo("\n".join(stmts))
+        return
+    db.update_ddl(stmts).result(600)
+    st.advance(jd, st.phase, sequences_synced=len(stmts))
+    typer.echo(f"updated {len(stmts)} sequence(s)")
 
 
 @app.command()

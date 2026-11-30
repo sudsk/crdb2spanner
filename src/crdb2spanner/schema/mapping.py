@@ -111,6 +111,11 @@ class MappingSpec:
     target_database: str
     tables: list[TableMap]
     format: str = FORMAT
+    # Spanner sequences and where their values come from, for `sequences sync`:
+    # {"target": name, "kind": "sequence", "source": source sequence}
+    # {"target": name, "kind": "unique_rowid", "source_table": t, "source_column": c, "target_table": t2, "target_column": c2}
+    # {"target": name, "kind": "rowid", ...same fields}  (hidden rowid, values bit-reversed)
+    sequences: list[dict] = field(default_factory=list)
 
     def table(self, source_name: str) -> TableMap:
         for t in self.tables:
@@ -139,7 +144,7 @@ class MappingSpec:
             for t in d["tables"]
         ]
         return cls(source_database=d["source_database"], target_database=d["target_database"],
-                   tables=tables)
+                   tables=tables, sequences=d.get("sequences", []))
 
     @classmethod
     def load(cls, path: str | Path) -> "MappingSpec":

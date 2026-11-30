@@ -148,6 +148,43 @@ check "bulk load" c2s load -c "$CFG"
 check "validate after bulk load (as of T0)" validate "$T0"
 show_dlq .local/dlq/torture
 
+step "3b. Data-only path: schema promoted from the main job (as DEV -> UAT/PROD), then load only"
+DCFG=tests/e2e/job.torture-dataonly.yaml
+DD=.local/jobs/torture-dataonly
+rm -rf "$DD" .local/dlq/torture-dataonly
+in_crdb "rm -rf /cockroach/cockroach-data/extern/torture-dataonly" || true
+SPANNER_EMULATOR_HOST=localhost:9010 python3 -c '
+from google.cloud import spanner
+db = spanner.Client(project="local-project").instance("local-instance").database("torture_dataonly")
+if db.exists():
+    db.drop()
+' || true
+must c2s dev init-emulator -c "$DCFG"
+mkdir -p "$DD"
+# the promoted DDL: everything the main job generated, applied in one go like a DBA pipeline would
+# (tables, indexes AND foreign keys), with the sequence ranges of an older environment (too small)
+for p in tables indexes post; do
+  sed -E 's/SKIP RANGE 1 1000000000([^0-9]|$)/SKIP RANGE 1 1000\1/' "$D/ddl_$p.sql" > "$DD/ddl_$p.sql"
+done
+must c2s schema apply -c "$DCFG" --phase tables
+must c2s schema apply -c "$DCFG" --phase indexes
+must c2s schema apply -c "$DCFG" --phase post
+must c2s convert -c "$DCFG"   # this environment's mapping (overwrites the copied DDL files)
+check "data-only: schema check, no blockers" c2s schema check -c "$DCFG"
+check "data-only: ddl_delta.sql drops the FKs" grep -q 'DROP CONSTRAINT' "$DD/ddl_delta.sql"
+check "data-only: ddl_fk_readd.sql adds them back" grep -q 'FOREIGN KEY' "$DD/ddl_fk_readd.sql"
+must c2s schema apply -c "$DCFG" --phase delta
+must c2s snapshot -c "$DCFG"
+share_extern
+DT0=$(python3 -c "import json; print(json.load(open('$DD/snapshot.json'))['t0'])")
+check "data-only: bulk load" c2s load -c "$DCFG"
+check "data-only: validate (as of T0)" c2s validate -c "$DCFG" --as-of "$DT0"
+crdb2spanner sequences sync -c "$DCFG" | tee "$OUT/dataonly_seq.log"
+check "data-only: sequences sync widened the promoted ranges" grep -q '^updated' "$OUT/dataonly_seq.log"
+check "data-only: sequences now clear of source values" \
+  bash -c "crdb2spanner sequences sync -c $DCFG --dry-run | grep -q 'already clear'"
+check "data-only: FKs added back after cutover" c2s schema apply -c "$DCFG" --phase fk_readd
+
 step "4. Changefeeds (cursor = T0)"
 must c2s changefeed create -c "$CFG"
 c2s changefeed list -c "$CFG"

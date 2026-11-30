@@ -96,6 +96,7 @@ class ConversionResult:
     post_ddl: list[str] = field(default_factory=list)
     mapping: MappingSpec | None = None
     issues: list[Issue] = field(default_factory=list)
+    sequences: list[dict] = field(default_factory=list)  # -> MappingSpec.sequences
 
     def render(self, phase: str) -> str:
         stmts = {"tables": self.tables_ddl, "indexes": self.index_ddl, "post": self.post_ddl}[phase]
@@ -219,7 +220,9 @@ def convert(
 
     # sequences used by the source (explicit CREATE SEQUENCE, e.g. Spring Batch / Hibernate)
     for s in catalog.sequences:
-        res.tables_ddl.extend(_sequence_ddl(names.claim(s), catalog.sequence_values.get(s), opt, res))
+        tname = names.claim(s)
+        res.tables_ddl.extend(_sequence_ddl(tname, catalog.sequence_values.get(s), opt, res))
+        res.sequences.append({"target": tname, "kind": "sequence", "source": s})
 
     tmaps: list[TableMap] = []
     for t in tables:
@@ -239,6 +242,7 @@ def convert(
         source_database=catalog.database,
         target_database=target_database or catalog.database,
         tables=tmaps,
+        sequences=res.sequences,
     )
     return res
 
@@ -305,6 +309,9 @@ def _convert_table(t: Table, catalog: Catalog, res: ConversionResult, opt: Conve
         d = (c.default or "").lower()
         if d.startswith("unique_rowid()"):
             seq = names.claim(f"{target}_{cn(c.name)}_seq")
+            res.sequences.append({"target": seq, "kind": "rowid" if c.hidden else "unique_rowid",
+                                  "source_table": t.name, "source_column": c.name,
+                                  "target_table": target, "target_column": cn(c.name)})
             if c.hidden:
                 transform = "bit_reverse"  # existing rowids spread over the key space
                 extra_seq.append(f"CREATE SEQUENCE {q(seq)} BIT_REVERSED_POSITIVE")

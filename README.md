@@ -2,7 +2,7 @@
 
 **Minimal-downtime migration from CockroachDB to Cloud Spanner (PostgreSQL dialect), built on Python and Dataflow.**
 
-> **Status: v0.1 (alpha).** Assess, convert, snapshot, bulk load, CDC apply and validate are implemented, with 103 unit tests. Tested end to end against CockroachDB v24.3: the torture suite (11 tables, 10 CDC scenarios, failure cases) and the multi-region suite on the Spanner emulator, and the same flow on real GCP (Cloud Storage, Dataflow, Spanner PostgreSQL dialect). Not yet tested: production-scale volumes and throughput, CockroachDB v25.x. See [Test status](#test-status).
+> **Status: v0.1 (alpha).** Assess, convert, snapshot, bulk load, CDC apply and validate are implemented, with 109 unit tests. Tested end to end against CockroachDB v24.3: the torture suite (11 tables, 10 CDC scenarios, failure cases) and the multi-region suite on the Spanner emulator, and the same flow on real GCP (Cloud Storage, Dataflow, Spanner PostgreSQL dialect). Not yet tested: production-scale volumes and throughput, CockroachDB v25.x. See [Test status](#test-status).
 
 ## Why this exists
 
@@ -67,55 +67,157 @@ See [docs/test-environment.md](docs/test-environment.md) for the VM setup, the s
 | Pub/Sub admin, `count`, `truncate-target` | `control/pubsub_admin.py`, `spanner/data.py` | Implemented |
 | Identifier renames, database-wide names, sequences, `unique_rowid()` → sequence defaults, native `uuid`, expression / duplicate indexes, CHECK, TTL, natural-key overrides | `schema/converter.py` | Implemented, passing in e2e |
 | Many databases at once (`wave`) | `control/wave.py`, `examples/wave.template.yaml` | Implemented |
+| Data only into an installed schema: `schema check` (mapping vs live Spanner), `ddl_delta.sql` / `ddl_fk_readd.sql` | `spanner/check.py` | Implemented, unit-tested; e2e run pending (`e2e_torture.sh` step 3b) |
+| `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Implemented, unit-tested; e2e run pending |
 | Cutover gating (watermarks, lag thresholds), metadata DB, dashboards, Terraform | - | Not built |
 | Pre-built Dataflow worker image (workers without PyPI access) | `templates/Dockerfile.worker`, `scripts/build_worker_image.sh`, `C2S_WORKER_IMAGE` | Implemented, not yet run on GCP |
 | Flex Templates | `templates/Dockerfile`, `templates/flex_main.py` | Scaffold, not yet exercised |
 
-## How a migration works (operator view)
+## Usage
 
-| Stage | What happens | Source state |
-|---|---|---|
-| 1. Prepare | Create GCP resources (Terraform), connection profiles and network path. Enable rangefeeds on CockroachDB. | Serving |
-| 2. Assess | Inventory schema, data volumes, features and blockers. Produce an assessment report. | Serving |
-| 3. Convert schema | Generate PostgreSQL-dialect DDL through SMT (or the built-in converter), review the session file, apply DDL to Spanner. | Serving |
-| 4. Bulk load | Export a consistent snapshot `AS OF SYSTEM TIME T0` to Cloud Storage. A Dataflow batch job loads it into Spanner. | Serving |
-| 5. Replicate (CDC) | A changefeed starting at `cursor = T0` streams changes to Pub/Sub (or GCS). A Dataflow streaming job applies them idempotently. | Serving |
-| 6. Validate | A Dataflow batch job compares row counts and chunked row hashes between source and target. | Serving |
-| 7. Cut over | Freeze writes, wait until the resolved timestamp passes the freeze point and the backlog reaches 0, switch apps to Spanner (via PGAdapter or Spanner drivers). | Short write pause |
+Everything is driven by one **job YAML** per source database (`source`, `target`, snapshot and CDC locations, apply settings; see `examples/job.local.yaml` and `examples/job.gcp.yaml`). Each command reads it with `-c`, and keeps its artefacts and state in `.local/jobs/<job_id>/` (`mapping.json`, DDL files, `snapshot.json` with T0, changefeed IDs). Commands can be run one at a time and re-run.
 
-Downtime is limited to the write freeze in step 7, usually seconds to minutes, depending on replication lag at the time.
+| You want to | Entry point |
+|---|---|
+| See what a database needs before migrating it | [1. Assess](#1-assess) |
+| Migrate a database, creating the Spanner schema (first environment, e.g. DEV) | [2. Full migration](#2-full-migration) |
+| Load and replicate into a schema that's already installed (DDL promoted to UAT/PROD, or applied by a DBA pipeline) | [3. Data only](#3-data-only-schema-already-installed) |
+| Run, watch, pause or restart replication | [4. Running CDC](#4-running-cdc) |
+| Switch the application to Spanner | [5. Cutover](#5-cutover) |
+| Reload a table or start again | [6. Re-running and recovery](#6-re-running-and-recovery) |
 
-## CLI
+### 1. Assess
+
+Read-only; nothing is created anywhere.
 
 ```bash
-CFG=examples/job.local.yaml          # or a copy of examples/job.gcp.yaml
-
-crdb2spanner assess   -c $CFG        # catalog.json + assessment.md
-crdb2spanner convert  -c $CFG        # ddl_tables/indexes/post.sql, mapping.json, smt_input.sql
-crdb2spanner schema apply -c $CFG --phase tables [--create-database]
-
-crdb2spanner snapshot -c $CFG        # picks T0, EXPORT ... AS OF SYSTEM TIME T0
-crdb2spanner load     -c $CFG [-- <beam/dataflow options>]
-crdb2spanner changefeed create -c $CFG          # cursor = T0, one per table (WITH diff where needed)
-crdb2spanner replicate -c $CFG [--source pubsub|files|gcs_notify] [--follow] [-- <beam/dataflow options>]
-
-crdb2spanner schema apply -c $CFG --phase indexes
-crdb2spanner validate -c $CFG [--as-of <HLC>]
-crdb2spanner status   -c $CFG
-crdb2spanner changefeed list|cancel -c $CFG
-crdb2spanner schema apply -c $CFG --phase post   # FKs, CHECK, TTL - after cutover
-
-# utilities
-crdb2spanner count -c $CFG [-t TABLE] [--estimate]          # source vs target row counts
-crdb2spanner truncate-target -c $CFG [-t TABLE] --yes       # empty target tables before a reload
-crdb2spanner pubsub create|delete|list -c $CFG              # topics/subscriptions for the Pub/Sub sink
+crdb2spanner assess -c $CFG       # -> assessment.md / .json: blockers, findings, remedies; catalog.json
+crdb2spanner convert -c $CFG      # optional: the DDL and mapping it would generate, to review
+# many databases at once
 crdb2spanner wave --template examples/wave.template.yaml --databases-file dbs.txt --steps assess,convert
-crdb2spanner dev init-emulator -c $CFG                      # local Spanner emulator instance + database
 ```
 
-Profiles are sections of the job YAML (`source`, `target`). Artefacts land in `.local/jobs/<job_id>/`. A `wave` assesses and converts many databases in one go and writes a summary to `.local/waves/<name>/summary.md`.
+### 2. Full migration
 
-**Runners.** Anything after `--` goes to Beam. With no `--runner`, local batch runs (`load`, `replicate`) use Beam's FnApiRunner (`C2S_LOCAL_RUNNER=PrismRunner` overrides). Locally, `replicate --source files --follow` polls for new changefeed files every few seconds and applies each new set with a short batch pipeline, because Beam's local streaming runners are unreliable with continuously-matched files. Restarting it is safe: strict mode keeps last-writer-wins. On Dataflow, `--follow` is a real streaming pipeline. On GCP, pass `--runner DataflowRunner --project P --region R --temp_location gs://...`.
+The tool generates the Spanner schema from the live CockroachDB catalog and applies it in three phases, each at the point where it's cheapest and safe:
+
+```bash
+crdb2spanner assess  -c $CFG
+crdb2spanner convert -c $CFG                                   # ddl_tables / ddl_indexes / ddl_post.sql + mapping.json
+crdb2spanner schema apply -c $CFG --phase tables --create-database   # sequences, tables, keys, shadow tables
+
+crdb2spanner snapshot -c $CFG                                  # picks T0; EXPORT ... AS OF SYSTEM TIME T0
+crdb2spanner load     -c $CFG -- <dataflow options>           # Parquet -> Spanner
+crdb2spanner validate -c $CFG --as-of <T0>                     # exact compare at T0 (T0 is in snapshot.json)
+crdb2spanner schema apply -c $CFG --phase indexes             # after the load: each index built once
+
+crdb2spanner changefeed create -c $CFG                         # one per table, cursor = T0: no gap, no overlap
+crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>   # streaming; see 4
+crdb2spanner validate -c $CFG                                  # any time while replicating
+
+# cutover: see 5, then
+crdb2spanner schema apply -c $CFG --phase post                # foreign keys, CHECK constraints, TTL
+```
+
+Foreign keys go in last because the load and CDC write tables in parallel, so a child row can arrive before its parent. The generated DDL files are the ones to promote to other environments (entry point 3).
+
+### 3. Data only (schema already installed)
+
+For an environment where the Spanner schema was applied beforehand, typically the DDL generated in DEV and promoted to UAT/PROD through a DBA pipeline. The tool applies no schema of its own except a small delta.
+
+```bash
+crdb2spanner convert -c $CFG        # against THIS environment's source: builds mapping.json (applies nothing)
+crdb2spanner schema check -c $CFG   # mapping vs the live Spanner schema; exit code 1 on blockers
+crdb2spanner schema apply -c $CFG --phase delta      # missing shadow tables, DROP of existing foreign keys
+
+crdb2spanner snapshot -c $CFG
+crdb2spanner load     -c $CFG -- <dataflow options>
+crdb2spanner validate -c $CFG --as-of <T0>
+crdb2spanner sequences sync -c $CFG                  # promoted skip ranges -> this environment's values
+crdb2spanner changefeed create -c $CFG
+crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
+
+# cutover: see 5, then
+crdb2spanner schema apply -c $CFG --phase fk_readd   # the foreign keys dropped by the delta
+```
+
+- **Use the same job options as the environment that generated the DDL** (`uuid_native`, `rename_columns`, `primary_key_overrides`, `exclude_tables`), so the mapping matches the installed schema.
+- **`schema check`** reports, per table:
+  - blockers: missing tables or columns, different column types, a different primary key, a `NOT NULL` column the job doesn't write, missing sequences
+  - warnings: shorter `varchar` limits, `NOT NULL` where the source allows NULL, foreign keys that must be dropped for the load, sequence skip ranges too small for this source
+  - info: secondary indexes already present (the load also writes them, so it's slower)
+
+  It writes `ddl_delta.sql` (apply before loading) and `ddl_fk_readd.sql` (apply after cutover). Foreign keys that aren't in this job's generated DDL are dropped too, and reported so you can add them back from your own DDL.
+- **Sequences:** `SKIP RANGE` in promoted DDL was computed from the DEV source. `sequences sync` recomputes it from this environment's current values. Run it after the load and again at cutover.
+
+### 4. Running CDC
+
+`changefeed create` starts one CockroachDB changefeed per table at `cursor = T0` (`WITH diff` for tables keyed by a natural key). `replicate` applies the changes to Spanner:
+
+| `--source` | Reads | Use |
+|---|---|---|
+| `gcs_notify` | Changefeed files in Cloud Storage, announced by bucket notifications on one Pub/Sub subscription (`cdc.notify_subscription`) | Dataflow streaming. The usual choice on GCP |
+| `files` | Changefeed files (`gs://` or a local directory). Without `--follow`: one batch pass over what exists. With `--follow`: keeps picking up new files | Locally, `--follow` polls every few seconds; on Dataflow it is a streaming job |
+| `pubsub` | One Pub/Sub topic per table (changefeed sink `gcpubsub://`) | When the changefeeds write to Pub/Sub instead of files |
+
+- **Safe to replay and restart.** In strict mode (default), the newest change per row wins on the CockroachDB timestamp, and that's recorded in Spanner, so files can be read again, out of order, or after a crash or restart without harm.
+- **Lag:** `crdb2spanner changefeed list -c $CFG` shows each changefeed's lag; `validate` shows whether Spanner has caught up.
+- **Pause / resume:** on CockroachDB, `PAUSE JOB <id>` / `RESUME JOB <id>` (IDs from `changefeed list`). Changes made meanwhile are emitted on resume. Stop the Dataflow job with **drain**, not cancel, to finish in-flight work.
+- **Bad messages** go to the dead-letter queue (`apply.dlq_path`); replication carries on.
+- **Source schema change:** the affected changefeed stops (`schema_change_policy=stop`), the others keep running. Apply the equivalent change on Spanner, then restart that table from where it stopped:
+  ```bash
+  crdb2spanner changefeed cancel -c $CFG -t <table>
+  crdb2spanner changefeed create -c $CFG -t <table> --cursor <high_water_timestamp>   # SHOW CHANGEFEED JOB <id>
+  ```
+
+### 5. Cutover
+
+1. Stop application writes to CockroachDB.
+2. Note the freeze point: `SELECT cluster_logical_timestamp();` on CockroachDB.
+3. Wait until every changefeed's lag is near zero (`changefeed list`) and the replicate job has no backlog.
+4. `crdb2spanner validate -c $CFG --as-of <freeze point>` until every table is `OK`.
+5. `crdb2spanner sequences sync -c $CFG`: skip ranges from the final source values.
+6. Drain the replicate job; cancel the changefeeds (`changefeed cancel`).
+7. Switch the application to Spanner.
+8. `schema apply --phase post` (full migration) or `--phase fk_readd` (data only).
+
+Downtime is the write freeze in steps 1–7, usually minutes.
+
+### 6. Re-running and recovery
+
+```bash
+crdb2spanner changefeed cancel -c $CFG [-t <table>]          # stop changefeeds (all or some tables)
+crdb2spanner truncate-target   -c $CFG [-t <table>] --yes    # empty Spanner tables (and their shadow tables)
+crdb2spanner count             -c $CFG [-t <table>]          # source vs target row counts
+crdb2spanner status            -c $CFG                       # job phase, T0, changefeeds
+```
+
+- **Start again:** cancel the changefeeds, `truncate-target`, then `snapshot` (new T0), `load`, `changefeed create`.
+- **One table:** limit the job to it with `tables: [<table>]` in the job YAML (`snapshot` and `load` follow the YAML; most other commands also take `-t`), then the same sequence.
+- A snapshot must be taken and its changefeeds created within the source's garbage-collection window (`gc.ttlseconds`); `snapshot` warns when it is short.
+
+### Command reference
+
+```bash
+crdb2spanner assess   -c $CFG                                     # catalog.json, assessment.md/.json
+crdb2spanner convert  -c $CFG                                     # ddl_tables/indexes/post.sql, mapping.json
+crdb2spanner schema apply -c $CFG --phase tables|indexes|post|delta|fk_readd [--create-database]
+crdb2spanner schema check -c $CFG                                 # existing schema vs mapping -> ddl_delta / ddl_fk_readd
+crdb2spanner sequences sync -c $CFG [--dry-run]                   # widen SKIP RANGE to current source values
+crdb2spanner snapshot -c $CFG [--t0 <HLC>]                        # EXPORT AS OF SYSTEM TIME T0 -> Parquet
+crdb2spanner load     -c $CFG [-t T] [-- <beam/dataflow options>]
+crdb2spanner changefeed create|list|cancel -c $CFG [-t T] [--cursor <HLC>] [--dry-run]
+crdb2spanner replicate -c $CFG [--source files|gcs_notify|pubsub] [--follow] [-t T] [-- <beam/dataflow options>]
+crdb2spanner validate -c $CFG [-t T] [--as-of <HLC>]
+crdb2spanner count    -c $CFG [-t T] [--estimate]
+crdb2spanner truncate-target -c $CFG [-t T] --yes
+crdb2spanner status   -c $CFG
+crdb2spanner pubsub create|delete|list -c $CFG                    # topics/subscriptions for the Pub/Sub sink
+crdb2spanner wave --template <yaml> --databases-file <txt> --steps assess,convert
+crdb2spanner dev init-emulator -c $CFG                            # local Spanner emulator instance + database
+```
+
+**Runners.** Anything after `--` goes to Beam. On GCP: `--runner DataflowRunner --project P --region R --temp_location gs://... --service_account_email ...`, plus `--subnetwork` / `--no_use_public_ips` as the network needs ([runbook](docs/gcp-runbook.md)). Workers get the code as a wheel built from your checkout, or from a pre-built image when `C2S_WORKER_IMAGE` is set. Without `--runner`, local batch runs use Beam's FnApiRunner (`C2S_LOCAL_RUNNER=PrismRunner` overrides), and `replicate --follow` polls for new files every few seconds.
 
 ## Prerequisites
 
