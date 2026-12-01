@@ -286,7 +286,7 @@ crdbtospanner/
 | Identifier renames, database-wide names, sequences, `unique_rowid()` → sequence defaults, native `uuid`, expression / duplicate indexes, CHECK, TTL, natural-key overrides | `schema/converter.py` | Implemented, passing in e2e |
 | Many databases at once (`wave`) | `control/wave.py`, `examples/wave.template.yaml` | Implemented |
 | Data only into an installed schema: `schema check` (mapping vs live Spanner), `ddl_delta.sql` / `ddl_fk_readd.sql` | `spanner/check.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
-| `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Implemented, unit-tested; e2e run pending |
+| `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | Cutover gating (watermarks, lag thresholds), metadata DB, dashboards, Terraform | - | Not built |
 | Pre-built Dataflow worker image (workers without PyPI access) | `templates/Dockerfile.worker`, `scripts/build_worker_image.sh`, `C2S_WORKER_IMAGE` | Implemented, not yet run on GCP |
 | Flex Templates | `templates/Dockerfile`, `templates/flex_main.py` | Scaffold, not yet exercised |
