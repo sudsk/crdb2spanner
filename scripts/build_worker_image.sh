@@ -24,7 +24,9 @@ IMAGE="$REGION-docker.pkg.dev/$GCP_PROJECT/$REPO/worker:$TAG"
 g() { gcloud --project "$GCP_PROJECT" --quiet "$@"; }
 
 echo "==> image $IMAGE (Python $PY, Beam $BEAM)"
-g services enable artifactregistry.googleapis.com cloudbuild.googleapis.com
+# may need an owner/editor (e.g. from Cloud Shell) if the caller can't enable services or create repos
+g services enable artifactregistry.googleapis.com cloudbuild.googleapis.com ||
+  echo "  (could not enable the APIs - assuming they are already enabled)"
 g artifacts repositories describe "$REPO" --location "$REGION" >/dev/null 2>&1 ||
   g artifacts repositories create "$REPO" --location "$REGION" --repository-format docker \
     --description "crdb2spanner images"
