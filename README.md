@@ -87,7 +87,7 @@ Foreign keys go in last because the load and CDC write tables in parallel, so a 
 For an environment where the Spanner schema was applied beforehand, typically the DDL generated in DEV and promoted to UAT/PROD through a DBA pipeline. The tool applies no schema of its own except a small delta.
 
 ```bash
-crdb2spanner convert -c $CFG        # against THIS environment's source: builds mapping.json (applies nothing)
+crdb2spanner convert -c $CFG        # reads THIS environment's source, builds mapping.json (applies nothing)
 crdb2spanner schema check -c $CFG   # mapping vs the live Spanner schema; exit code 1 on blockers
 crdb2spanner schema apply -c $CFG --phase delta      # missing shadow tables, DROP of existing foreign keys
 

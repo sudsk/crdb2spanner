@@ -83,14 +83,29 @@ def assess(config: Path = ConfigOpt):
 
 @app.command()
 def convert(config: Path = ConfigOpt,
-            smt: bool = typer.Option(True, help="also write smt_input.sql for the SMT UI")):
-    """Generate Spanner PG-dialect DDL + mapping.json (built-in converter)."""
+            smt: bool = typer.Option(True, help="also write smt_input.sql for the SMT UI"),
+            refresh: bool = typer.Option(False, help="re-read the source catalog even if catalog.json exists")):
+    """Generate Spanner PG-dialect DDL + mapping.json (built-in converter).
+
+    Uses catalog.json from `assess`; without it (or with --refresh) reads the source catalog itself."""
     from ..crdb.catalog import Catalog
     from ..schema.converter import convert as run_convert
     from ..schema.smt_bridge import crdb_to_pg_ddl
 
     cfg, jd, st = _ctx(config)
-    cat = Catalog.load(jd / "catalog.json")
+    cat_path = jd / "catalog.json"
+    if refresh or not cat_path.exists():
+        from ..crdb import connect
+        from ..crdb.catalog import check_key_overrides, introspect
+
+        with connect(cfg.source.resolve_dsn()) as conn:
+            cat = introspect(conn, cfg.source.database, cfg.source.schema)
+            cat.key_checks = check_key_overrides(conn, cfg.source.schema, cfg.primary_key_overrides)
+        jd.mkdir(parents=True, exist_ok=True)
+        cat_path.write_text(cat.to_json())
+        typer.echo(f"read source catalog: {len(cat.tables)} tables -> {cat_path}")
+    else:
+        cat = Catalog.load(cat_path)
     from ..schema.converter import ConvertOptions
 
     opts = ConvertOptions(uuid_native=cfg.uuid_native, strict_shadow=(cfg.apply.mode == "strict"),
