@@ -303,6 +303,7 @@ crdbtospanner/
 | Probes: column families | Known gap: CockroachDB requires `split_column_families`, which emits one partial event per family |
 | Multi-region (`scripts/e2e_multiregion.sh`): 3 regions, `REGIONAL BY ROW` / `GLOBAL` / `REGIONAL BY TABLE`, rows moving region | Passing |
 | Real Spanner + Dataflow (`scripts/e2e_gcp.sh`, [docs/gcp-runbook.md](docs/gcp-runbook.md)) | Passing on a Spanner free trial instance: schema (all 31 DDL statements, incl. native `uuid`, bit-reversed sequences, generated columns); `EXPORT` to Cloud Storage; Dataflow bulk load; streaming CDC (changefeeds → Cloud Storage → bucket notifications → streaming Dataflow → Spanner) validated exact on all 11 tables after each of scenarios 01, 02, 03, 05, 06, 07, 10 (converged in 30 s; 210 s for the 20,000-row transaction); secondary indexes; FKs, CHECK and TTL after cutover |
+| Data only on real Spanner + Dataflow (`tests/e2e/job.torture-uat.gcp.yaml`) | Passing: promoted DDL installed first, `schema check` (caught drift against an out-of-date DDL; 0 blockers once regenerated), FK drop, Dataflow bulk load validated exact at T0, `sequences sync`, streaming CDC validated exact; Dataflow workers on the pre-built image |
 
 ## Implementation status
 
