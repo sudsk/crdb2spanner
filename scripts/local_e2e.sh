@@ -5,6 +5,11 @@
 # Prereqs: docker compose, Python 3.10+, `pip install -e ".[dev]"`
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# use the project virtualenv when the CLI isn't on PATH (venv not activated)
+if ! command -v crdb2spanner >/dev/null 2>&1; then
+  if [ -f .venv/bin/activate ]; then . .venv/bin/activate; fi
+  command -v crdb2spanner >/dev/null 2>&1 || { echo "crdb2spanner not found: pip install -e . (in .venv)"; exit 1; }
+fi
 
 CFG=${CFG:-examples/job.local.yaml}
 TRAFFIC_SECONDS=${TRAFFIC_SECONDS:-60}
