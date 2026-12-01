@@ -191,13 +191,13 @@ def sequences_sync(config: Path = ConfigOpt,
     Run after the bulk load in a promoted environment, and at cutover after writes are frozen.
     Only ever widens a range, so it is safe to re-run."""
     from ..crdb import connect
-    from ..spanner.admin import _client
+    from ..spanner.admin import _client, current_ddl
     from ..spanner.sequences import alter_statements, live_sequences, plan
 
     cfg, jd, st = _ctx(config)
     mapping = _mapping(jd)
     db = _client(cfg.target).instance(cfg.target.instance).database(cfg.target.database)
-    live = live_sequences(list(db.ddl_statements))
+    live = live_sequences(current_ddl(db))
     with connect(cfg.source.resolve_dsn()) as conn:
         plans = plan(mapping, live, conn, cfg.source.schema)
     for p in plans:

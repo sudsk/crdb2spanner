@@ -19,6 +19,8 @@ MAX_INT64 = (1 << 63) - 1
 _SEQ_RE = re.compile(r'^\s*(?:CREATE|ALTER)\s+SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")+"|[\w.]+)',
                      re.IGNORECASE)
 _SKIP_RE = re.compile(r"SKIP\s+RANGE\s+(\d+)\s+(\d+)", re.IGNORECASE)
+# GoogleSQL-style rendering: OPTIONS (..., skip_range_max = 1000, ...)
+_SKIP_OPT_RE = re.compile(r"skip_range_max\s*=\s*(\d+)", re.IGNORECASE)
 
 
 def _unquote(name: str) -> str:
@@ -34,8 +36,11 @@ def live_sequences(ddl_statements: list[str]) -> dict[str, int | None]:
             continue
         name = _unquote(m.group(1))
         skip = _SKIP_RE.search(stmt)
+        opt = _SKIP_OPT_RE.search(stmt)
         if skip:
             out[name] = int(skip.group(2))
+        elif opt:
+            out[name] = int(opt.group(1))
         else:
             out.setdefault(name, None)
     return out

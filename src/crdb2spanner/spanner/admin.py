@@ -55,10 +55,16 @@ def apply_ddl(target: TargetConfig, statements: list[str], timeout_s: int = 1800
         return
     client = _client(target)
     db = client.instance(target.instance).database(target.database)
-    existing = {s.split("(")[0].strip().lower() for s in db.ddl_statements} if db.exists() else set()
+    existing = {s.split("(")[0].strip().lower() for s in current_ddl(db)} if db.exists() else set()
     todo = [s for s in statements if s.split("(")[0].strip().lower() not in existing]
     if not todo:
         log("all DDL already applied")
         return
     log(f"applying {len(todo)} DDL statement(s)")
     db.update_ddl(todo).result(timeout_s)
+
+
+def current_ddl(db) -> list[str]:
+    """The database's DDL statements. The client only fills ``ddl_statements`` on reload()."""
+    db.reload()
+    return list(db.ddl_statements)

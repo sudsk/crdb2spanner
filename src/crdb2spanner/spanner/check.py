@@ -91,7 +91,9 @@ def read_live_schema(database) -> LiveSchema:
                 live.tables[t.lower()].indexes.append(name)
     except Exception:  # noqa: BLE001 - index list is informational only
         pass
-    live.sequences = live_sequences(list(database.ddl_statements))
+    from .admin import current_ddl
+
+    live.sequences = live_sequences(current_ddl(database))
     return live
 
 

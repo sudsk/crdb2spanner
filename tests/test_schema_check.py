@@ -57,6 +57,9 @@ def test_live_sequences_parses_create_and_alter():
            'CREATE SEQUENCE "Mixed_Seq" BIT_REVERSED_POSITIVE', "ALTER SEQUENCE Mixed_x SKIP RANGE 1 99",
            "CREATE TABLE t (id bigint PRIMARY KEY)"]
     assert live_sequences(ddl) == {"orders_seq": 1000, "Mixed_Seq": None, "mixed_x": 99}
+    opts = ["CREATE SEQUENCE s OPTIONS (sequence_kind = 'bit_reversed_positive', skip_range_min = 1, "
+            "skip_range_max = 5000)"]
+    assert live_sequences(opts) == {"s": 5000}
 
 
 def test_type_family():
