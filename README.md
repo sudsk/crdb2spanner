@@ -258,7 +258,8 @@ crdbtospanner/
 | CDC scenarios 01–10, duplicate replay, pause/resume, poison message → DLQ, schema change stops the changefeed | Passing, all 11 tables exact after every scenario |
 | Secondary indexes, post-cutover FKs + CHECK constraints | Passing |
 | Streaming apply (`--follow`) killed and restarted mid-load | Passing |
-| Probes: geospatial | Fix pushed (changefeed GeoJSON converted to the EWKB that EXPORT writes), re-run pending |
+| Data only (`e2e_torture.sh` step 3b): schema applied beforehand from promoted DDL, `convert`, `schema check` (0 blockers), delta (FK drops), load + validation, `sequences sync` (3 sequences widened), FK re-add | Passing |
+| Probes: geospatial | Passing (changefeed GeoJSON converted to the EWKB that `EXPORT` writes) |
 | Probes: column families | Known gap: CockroachDB requires `split_column_families`, which emits one partial event per family |
 | Multi-region (`scripts/e2e_multiregion.sh`): 3 regions, `REGIONAL BY ROW` / `GLOBAL` / `REGIONAL BY TABLE`, rows moving region | Passing |
 | Real Spanner + Dataflow (`scripts/e2e_gcp.sh`, [docs/gcp-runbook.md](docs/gcp-runbook.md)) | Passing on a Spanner free trial instance: schema (all 31 DDL statements, incl. native `uuid`, bit-reversed sequences, generated columns); `EXPORT` to Cloud Storage; Dataflow bulk load; streaming CDC (changefeeds → Cloud Storage → bucket notifications → streaming Dataflow → Spanner) validated exact on all 11 tables after each of scenarios 01, 02, 03, 05, 06, 07, 10 (converged in 30 s; 210 s for the 20,000-row transaction); secondary indexes; FKs, CHECK and TTL after cutover |
@@ -284,7 +285,7 @@ crdbtospanner/
 | Pub/Sub admin, `count`, `truncate-target` | `control/pubsub_admin.py`, `spanner/data.py` | Implemented |
 | Identifier renames, database-wide names, sequences, `unique_rowid()` → sequence defaults, native `uuid`, expression / duplicate indexes, CHECK, TTL, natural-key overrides | `schema/converter.py` | Implemented, passing in e2e |
 | Many databases at once (`wave`) | `control/wave.py`, `examples/wave.template.yaml` | Implemented |
-| Data only into an installed schema: `schema check` (mapping vs live Spanner), `ddl_delta.sql` / `ddl_fk_readd.sql` | `spanner/check.py` | Implemented, unit-tested; e2e run pending (`e2e_torture.sh` step 3b) |
+| Data only into an installed schema: `schema check` (mapping vs live Spanner), `ddl_delta.sql` / `ddl_fk_readd.sql` | `spanner/check.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Implemented, unit-tested; e2e run pending |
 | Cutover gating (watermarks, lag thresholds), metadata DB, dashboards, Terraform | - | Not built |
 | Pre-built Dataflow worker image (workers without PyPI access) | `templates/Dockerfile.worker`, `scripts/build_worker_image.sh`, `C2S_WORKER_IMAGE` | Implemented, not yet run on GCP |
