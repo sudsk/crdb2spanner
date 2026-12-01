@@ -328,7 +328,7 @@ crdbtospanner/
 | Data only into an installed schema: `schema check` (mapping vs live Spanner), `ddl_delta.sql` / `ddl_fk_readd.sql` | `spanner/check.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | Cutover gating (watermarks, lag thresholds), metadata DB, dashboards, Terraform | - | Not built |
-| Pre-built Dataflow worker image (workers without PyPI access) | `templates/Dockerfile.worker`, `scripts/build_worker_image.sh`, `C2S_WORKER_IMAGE` | Implemented, not yet run on GCP |
+| Pre-built Dataflow worker image (workers without PyPI access) | `templates/Dockerfile.worker`, `scripts/build_worker_image.sh`, `C2S_WORKER_IMAGE` | Working on GCP: image built with `LOCAL_DOCKER=1`, pushed to Artifact Registry, Dataflow jobs ran on it |
 | Flex Templates | `templates/Dockerfile`, `templates/flex_main.py` | Scaffold, not yet exercised |
 
 ## Licensing and provenance
