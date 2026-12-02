@@ -73,7 +73,7 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 
 - One CockroachDB database → one Spanner database per job (use `wave` for many). `REGIONAL BY ROW` keeps the region as an ordinary column; Spanner placement policy is a per-case design decision.
 - Foreign keys, CHECK constraints and TTL policies are added **after** cutover (`--phase post`), not during load and CDC. Strict interleaving isn't generated.
-- Column families have no Spanner equivalent and are flattened; very wide tables with large families are flagged by `assess`.
+- Tables with column families are not supported yet: exclude them from the job (`assess` flags them).
 - Spanner can't index `jsonb`, `numeric`, `real` or array columns. Such indexes are skipped and reported by `convert`.
 - Schema changes on the source during replication aren't propagated automatically. They need a pause-and-apply procedure.
 
