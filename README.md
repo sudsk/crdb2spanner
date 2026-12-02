@@ -31,7 +31,16 @@ crdb2spanner version                                            # tool, Python a
 
 To upgrade, re-run the `pip install` with `--upgrade --force-reinstall`; add `@<tag or commit>` to the URL to pin a version.
 
-**Your own machine:** `pipx install git+https://github.com/sudsk/crdb2spanner` (or `pip install` it in a virtualenv).
+**Your own machine, or no sudo on the VM** (installs under your home folder only):
+
+```bash
+python3 -m venv ~/.crdb2spanner
+~/.crdb2spanner/bin/pip install git+https://github.com/sudsk/crdb2spanner
+mkdir -p ~/.local/bin && ln -sf ~/.crdb2spanner/bin/crdb2spanner ~/.local/bin/crdb2spanner
+# if ~/.local/bin isn't on PATH yet: echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && . ~/.bashrc
+```
+
+`pipx install git+https://github.com/sudsk/crdb2spanner` does the same in one step where pipx is available. If `python3 -m venv` fails because the `python3-venv` package is missing and you can't install it, use [uv](https://docs.astral.sh/uv/) (a single binary in your home folder, no sudo): `curl -LsSf https://astral.sh/uv/install.sh | sh`, then `uv tool install git+https://github.com/sudsk/crdb2spanner`.
 
 **Then, each user:**
 
