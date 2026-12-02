@@ -1,0 +1,32 @@
+# GC-window test (scripts/e2e_gc_window.sh): can EXPORT ... AS OF SYSTEM TIME T0 still run after
+# gc.ttlseconds has passed, when the changefeeds were created first (cursor = T0)?
+job_id: gcwindow
+work_dir: ./.local/jobs
+
+source:
+  database: gcwin
+  dsn: postgresql://root@localhost:26257/gcwin?sslmode=disable
+
+target:
+  project: local-project
+  instance: local-instance
+  database: gcwin
+  emulator_host: localhost:9010
+
+snapshot:
+  export_uri: nodelocal://1/gcwin/snapshot
+  read_path: ./.local/extern/gcwin/snapshot
+
+cdc:
+  sink: files
+  files_sink_uri: nodelocal://1/gcwin/cdc
+  files_read_path: ./.local/extern/gcwin/cdc
+  resolved_interval: 5s
+  min_checkpoint_frequency: 5s
+
+apply:
+  mode: strict
+  num_shards: 4
+  batch_size: 200
+  max_batch_latency_s: 2
+  dlq_path: ./.local/dlq/gcwindow
