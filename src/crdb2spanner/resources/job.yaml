@@ -1,0 +1,51 @@
+# crdb2spanner job: one CockroachDB database -> one Cloud Spanner (PostgreSQL dialect) database.
+# ${VAR} and ${VAR:-default} are filled from environment variables.
+#
+#   export GCP_PROJECT=... BUCKET=... SPANNER_INSTANCE=...
+#   crdb2spanner assess -c job.yaml
+#
+# Artefacts and state (mapping, DDL, T0, changefeed IDs, logs) go to <work_dir>/<job_id>/.
+job_id: my-database
+work_dir: ./.local/jobs          # relative to where you run the command; C2S_WORK_DIR if omitted
+
+source:
+  database: mydb
+  schema: public
+  # read-only migration user (SELECT, CHANGEFEED, EXTERNALIOIMPLICITACCESS)
+  dsn: postgresql://c2s_reader:${CRDB_PASSWORD}@crdb-host:26257/mydb?sslmode=verify-full&sslrootcert=ca.crt
+  # or keep the whole DSN in Secret Manager instead:
+  # dsn_secret: projects/${GCP_PROJECT}/secrets/crdb-mydb-dsn/versions/latest
+
+target:
+  project: ${GCP_PROJECT}
+  instance: ${SPANNER_INSTANCE}
+  database: mydb
+
+# tables: [a, b]                 # only these tables (default: all)
+# exclude_tables: [c]
+uuid_native: true                # UUID -> Spanner uuid (false: varchar(36))
+# primary_key_overrides:         # natural key instead of the hidden rowid
+#   my_table: [col_a, col_b]
+# rename_columns: {"my_table._id": "id_"}
+
+snapshot:
+  # CockroachDB EXPORTs straight to Cloud Storage with its own identity (AUTH=implicit)
+  export_uri: gs://${BUCKET}/my-database/snapshot?AUTH=implicit
+  read_path: gs://${BUCKET}/my-database/snapshot
+
+cdc:
+  sink: files
+  files_sink_uri: gs://${BUCKET}/my-database/cdc?AUTH=implicit
+  files_read_path: gs://${BUCKET}/my-database/cdc
+  # bucket notifications for my-database/cdc/ -> this subscription (replicate --source gcs_notify)
+  notify_subscription: projects/${GCP_PROJECT}/subscriptions/c2s-my-database-cdc
+  resolved_interval: 10s
+  min_checkpoint_frequency: 10s
+
+apply:
+  mode: strict                   # newest change per row wins, safe to replay (shadow tables)
+  num_shards: 64                 # parallel commit streams into Spanner
+  batch_size: 500
+  max_batch_latency_s: 2
+  # max_commit_delay_ms: 100     # throughput-optimized writes for the bulk load
+  dlq_path: gs://${BUCKET}/my-database/dlq

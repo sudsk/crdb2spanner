@@ -67,7 +67,7 @@ else
   retry g spanner instances add-iam-policy-binding "$SPANNER_INSTANCE" --member "serviceAccount:$WORKER_SA" \
     --role roles/spanner.databaseUser >/dev/null
 fi
-# a pre-built worker image (templates/Dockerfile.worker) in Artifact Registry needs read access
+# a pre-built worker image (crdb2spanner worker-image build) in Artifact Registry needs read access
 retry g projects add-iam-policy-binding "$GCP_PROJECT" --member "serviceAccount:$WORKER_SA" \
   --role roles/artifactregistry.reader --condition None >/dev/null
 retry g storage buckets add-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$WORKER_SA" \

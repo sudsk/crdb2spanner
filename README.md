@@ -17,6 +17,24 @@ Google Cloud offers a guided, minimal-downtime path for MySQL/PostgreSQL → Spa
 - **CockroachDB changefeeds** as the CDC source, replacing Datastream
 - **No changes to the source database.** The tool reads the source as it is: no primary-key type changes, no added columns, no triggers. CockroachDB-specific constructs (hidden `rowid`, `unique_rowid()`, hash-sharded keys, `REGIONAL BY ROW`, expression indexes) are handled on the Spanner side.
 
+## Install
+
+Install the command once; keep job YAMLs, state and logs in any folder you like.
+
+```bash
+pipx install git+https://github.com/sudsk/crdb2spanner      # or: pip install git+https://... in a venv
+crdb2spanner version                                        # tool, Python and Beam versions
+
+crdb2spanner init ~/migrations/uat                          # writes a commented job.yaml to fill in
+cd ~/migrations/uat
+crdb2spanner assess -c job.yaml                             # state and logs: ./.local/jobs/<job_id>/
+```
+
+- **Shared VM:** install once for everyone, e.g. `python3 -m venv /opt/crdb2spanner && /opt/crdb2spanner/bin/pip install git+https://github.com/sudsk/crdb2spanner && ln -s /opt/crdb2spanner/bin/crdb2spanner /usr/local/bin/`.
+- **Where state goes:** `<work_dir>/<job_id>/` holds the mapping, DDL, `snapshot.json` (T0), `state.json` (changefeed IDs) and `logs/` (one log file per command run). `work_dir` defaults to `./.local/jobs` under the folder you run from; set it in the job YAML, or with `C2S_WORK_DIR`, to keep state elsewhere. Keep this folder: it is how later steps find T0 and the changefeeds.
+- **Dataflow workers** get the tool from the installation that submits the job (a wheel built on the fly), or from a pre-built image: `crdb2spanner worker-image build`, then `export C2S_WORKER_IMAGE=<printed URI>`. The workers' Python and Beam versions must match the installation's, which the image tag records.
+- Python 3.10+. The repository checkout is only needed to develop the tool or run the test suites below.
+
 ## Try it locally (demo and self-test)
 
 Runs the whole flow on one machine against throwaway databases in Docker: a sample CockroachDB and the Spanner emulator. Use it to see how the tool works, or to check a change to the tool before using it on real databases. It costs nothing and touches no GCP resources. For real migrations, see [Usage](#usage) and the [GCP runbook](docs/gcp-runbook.md).
@@ -238,9 +256,12 @@ crdb2spanner status   -c $CFG
 crdb2spanner pubsub create|delete|list -c $CFG                    # topics/subscriptions for the Pub/Sub sink
 crdb2spanner wave --template <yaml> --databases-file <txt> --steps assess,convert
 crdb2spanner dev init-emulator -c $CFG                            # local Spanner emulator instance + database
+crdb2spanner init [<folder>]                                      # starter job.yaml
+crdb2spanner worker-image build [--local-docker]                  # Dataflow worker image -> Artifact Registry
+crdb2spanner version
 ```
 
-**Runners.** Anything after `--` goes to Beam. On GCP: `--runner DataflowRunner --project P --region R --temp_location gs://... --service_account_email ...`, plus `--subnetwork` / `--no_use_public_ips` as the network needs ([runbook](docs/gcp-runbook.md)). Workers get the code as a wheel built from your checkout, or from a pre-built image when `C2S_WORKER_IMAGE` is set. Without `--runner`, local batch runs use Beam's FnApiRunner (`C2S_LOCAL_RUNNER=PrismRunner` overrides), and `replicate --follow` polls for new files every few seconds.
+**Runners.** Anything after `--` goes to Beam. On GCP: `--runner DataflowRunner --project P --region R --temp_location gs://... --service_account_email ...`, plus `--subnetwork` / `--no_use_public_ips` as the network needs ([runbook](docs/gcp-runbook.md)). Workers get the code as a wheel built from the installed tool, or from a pre-built image when `C2S_WORKER_IMAGE` is set. Without `--runner`, local batch runs use Beam's FnApiRunner (`C2S_LOCAL_RUNNER=PrismRunner` overrides), and `replicate --follow` polls for new files every few seconds.
 
 ## Prerequisites
 
@@ -282,7 +303,9 @@ crdbtospanner/
 │   │   ├── bulk_load.py         # Beam batch: Parquet -> Spanner
 │   │   ├── cdc_apply.py         # Beam batch/streaming: changefeed -> Spanner
 │   │   └── common/              # envelope/HLC, LWW DoFn, ops, Spanner sink, DLQ
-│   └── validate/compare.py
+│   ├── validate/compare.py
+│   ├── packaging.py             # wheel of the installed tool for Dataflow; worker image build
+│   └── resources/               # job.yaml template (init), Dockerfile.worker
 ├── templates/                   # Dataflow Flex Template scaffold
 └── tests/                       # pytest (unit + Beam) and e2e/ (torture + multi-region suites)
 ```
@@ -329,7 +352,7 @@ crdbtospanner/
 | Data only into an installed schema: `schema check` (mapping vs live Spanner), `ddl_delta.sql` / `ddl_fk_readd.sql` | `spanner/check.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | Cutover gating (watermarks, lag thresholds), metadata DB, dashboards, Terraform | - | Not built |
-| Pre-built Dataflow worker image (workers without PyPI access) | `templates/Dockerfile.worker`, `scripts/build_worker_image.sh`, `C2S_WORKER_IMAGE` | Working on GCP: image built with `LOCAL_DOCKER=1`, pushed to Artifact Registry, Dataflow jobs ran on it |
+| Pre-built Dataflow worker image (workers without PyPI access) | `crdb2spanner worker-image build`, `resources/Dockerfile.worker`, `C2S_WORKER_IMAGE` | Working on GCP (built with local docker, Dataflow jobs ran on it). Now built from the installed tool instead of the checkout: not yet re-run on GCP |\n| Installable command (`pipx install`, `init`, per-command logs, `C2S_WORK_DIR`) | `packaging.py`, `resources/job.yaml` | Unit-tested; installed from a wheel and run outside the checkout. Not yet used for a GCP run |
 | Flex Templates | `templates/Dockerfile`, `templates/flex_main.py` | Scaffold, not yet exercised |
 
 ## Licensing and provenance

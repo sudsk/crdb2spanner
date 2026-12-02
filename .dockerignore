@@ -1,7 +1,0 @@
-# keep the worker image build context to what templates/Dockerfile.worker copies
-*
-!pyproject.toml
-!README.md
-!LICENSE
-!src/
-src/**/__pycache__

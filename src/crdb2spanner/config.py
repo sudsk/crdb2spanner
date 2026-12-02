@@ -140,7 +140,7 @@ def load_job_config(path: str | os.PathLike) -> JobConfig:
         cdc=CdcConfig(**(raw.get("cdc") or {})),
         snapshot=SnapshotConfig(**(raw.get("snapshot") or {})),
         apply=ApplyConfig(**(raw.get("apply") or {})),
-        work_dir=raw.get("work_dir", "./.local/jobs"),
+        work_dir=raw.get("work_dir") or os.environ.get("C2S_WORK_DIR") or "./.local/jobs",
         uuid_native=bool(raw.get("uuid_native", True)),
         rename_columns=raw.get("rename_columns") or {},
         primary_key_overrides=raw.get("primary_key_overrides") or {},

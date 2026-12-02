@@ -90,16 +90,15 @@ def ship_package(beam_args: list[str]) -> list[str]:
     """Dataflow workers need this package. When submitting to Dataflow with no packaging flag of
     your own:
 
-    - ``C2S_WORKER_IMAGE`` set: run the workers on that pre-built image (templates/Dockerfile.worker),
-      which already contains the package and its dependencies, so workers need no PyPI access;
-    - otherwise, from a source checkout: build a wheel of the checkout and add ``--extra_package``
-      (workers then pip-install its dependencies from PyPI).
+    - ``C2S_WORKER_IMAGE`` set: run the workers on that pre-built image (`crdb2spanner worker-image
+      build`), which already contains the package and its dependencies, so workers need no PyPI access;
+    - otherwise: build a wheel of the installed package and add ``--extra_package`` (workers then
+      pip-install its dependencies from PyPI).
     """
     import os
-    import subprocess
-    import sys
     import tempfile
-    from pathlib import Path
+
+    from ...packaging import build_wheel
 
     joined = " ".join(beam_args)
     if "DataflowRunner" not in joined:
@@ -113,13 +112,6 @@ def ship_package(beam_args: list[str]) -> list[str]:
     if image:
         log.info("Dataflow workers use the pre-built image %s", image)
         return [*beam_args, "--sdk_container_image", image, "--sdk_location", "container"]
-    root = Path(__file__).resolve().parents[4]
-    if not (root / "pyproject.toml").exists():
-        log.warning("not running from a source checkout: pass --extra_package or --sdk_container_image "
-                    "so Dataflow workers have crdb2spanner")
-        return beam_args
-    out = Path(tempfile.mkdtemp(prefix="c2s-wheel-"))
-    subprocess.run([sys.executable, "-m", "pip", "wheel", str(root), "--no-deps", "-q", "-w", str(out)], check=True)
-    wheel = next(out.glob("crdb2spanner-*.whl"))
+    wheel = build_wheel(tempfile.mkdtemp(prefix="c2s-wheel-"))
     log.info("shipping %s to Dataflow workers", wheel.name)
     return [*beam_args, "--extra_package", str(wheel)]

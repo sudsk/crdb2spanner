@@ -3,7 +3,7 @@
 Every command takes ``--config job.yaml``; artefacts land in ``<work_dir>/<job_id>/``:
 
     catalog.json  assessment.md/.json  ddl_tables.sql  ddl_indexes.sql  ddl_post.sql
-    mapping.json  smt_input.sql  snapshot.json  state.json
+    mapping.json  smt_input.sql  snapshot.json  state.json  logs/<time>-<command>.log
 
 Beam/Dataflow options go after ``--``, e.g.
     crdb2spanner load -c job.yaml -- --runner DataflowRunner --project P --region R ...
@@ -12,6 +12,7 @@ Beam/Dataflow options go after ``--``, e.g.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -31,14 +32,58 @@ seq_app = typer.Typer(no_args_is_help=True, help="Spanner sequences vs migrated 
 app.add_typer(seq_app, name="sequences")
 app.add_typer(dev_app, name="dev")
 app.add_typer(pubsub_app, name="pubsub")
+image_app = typer.Typer(no_args_is_help=True, help="Dataflow worker image")
+app.add_typer(image_app, name="worker-image")
 
 ConfigOpt = typer.Option(..., "--config", "-c", help="job YAML", exists=True, dir_okay=False)
 BEAM_CTX = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
+class _Tee:
+    """Copy a stream to the job's log file as well."""
+
+    def __init__(self, stream, log):
+        self.stream, self.log = stream, log
+
+    def write(self, data):
+        self.log.write(data)
+        self.log.flush()
+        return self.stream.write(data)
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def _start_log(jd: Path) -> None:
+    """Every command run against a job leaves a log in <job dir>/logs/."""
+    import datetime as dt
+    import logging
+    import re
+
+    if isinstance(sys.stdout, _Tee):
+        return
+    cmd = "-".join(a for a in sys.argv[1:3] if not a.startswith("-")) or "run"
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    (jd / "logs").mkdir(parents=True, exist_ok=True)
+    path = jd / "logs" / f"{stamp}-{re.sub(r'[^A-Za-z0-9_.-]', '_', cmd)}.log"
+    log = open(path, "a", encoding="utf-8")  # noqa: SIM115 - kept open for the life of the command
+    log.write(f"# crdb2spanner {' '.join(sys.argv[1:])}\n")
+    sys.stdout, sys.stderr = _Tee(sys.stdout, log), _Tee(sys.stderr, log)
+    handler = logging.StreamHandler(log)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(handler)
+
+
 def _ctx(config: Path) -> tuple[JobConfig, Path, JobState]:
     cfg = load_job_config(config)
     jd = cfg.job_dir
+    try:
+        _start_log(jd)
+    except OSError:
+        pass  # logging is best effort; never block a command
     return cfg, jd, JobState.load(jd, cfg.job_id)
 
 
@@ -481,6 +526,50 @@ def wave(template: Path = typer.Option(..., "--template", exists=True, dir_okay=
     if not dbs:
         raise typer.BadParameter("give --db (repeatable) or --databases-file")
     run_wave(template, dbs, [s.strip() for s in steps.split(",") if s.strip()], name, work_dir, log=typer.echo)
+
+
+@app.command()
+def init(directory: Path = typer.Argument(Path("."), help="workspace folder (created if missing)"),
+         name: str = typer.Option("job.yaml", "--name", help="file name of the job YAML")):
+    """Start a workspace: write a commented job YAML to fill in."""
+    from importlib.resources import files
+
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / name
+    if target.exists():
+        raise typer.BadParameter(f"{target} already exists")
+    target.write_bytes(files("crdb2spanner.resources").joinpath("job.yaml").read_bytes())
+    typer.echo(f"wrote {target}\nnext: fill it in, then  crdb2spanner assess -c {target}")
+
+
+@image_app.command("build")
+def worker_image_build(
+        project: str = typer.Option(..., envvar="GCP_PROJECT", help="GCP project (env GCP_PROJECT)"),
+        region: str = typer.Option("europe-west2", envvar="REGION", help="Artifact Registry region (env REGION)"),
+        repo: str = typer.Option("c2s", envvar="REPO", help="Artifact Registry repository"),
+        image: Optional[str] = typer.Option(None, help="full image URI (default: <repo>/worker:<versions>)"),
+        local_docker: bool = typer.Option(False, "--local-docker", envvar="LOCAL_DOCKER",
+                                          help="build with local docker instead of Cloud Build")):
+    """Build the Dataflow worker image from this installation and push it to Artifact Registry."""
+    from ..packaging import build_worker_image
+
+    uri = build_worker_image(project, region, repo, image=image, local_docker=local_docker, log=typer.echo)
+    typer.echo(f"\nexport C2S_WORKER_IMAGE={uri}")
+
+
+@app.command()
+def version():
+    """Show crdb2spanner, Python and Apache Beam versions (workers must match)."""
+    import platform
+
+    from ..packaging import version as pkg_version
+
+    try:
+        import apache_beam
+        beam = apache_beam.__version__
+    except ImportError:
+        beam = "not installed"
+    typer.echo(f"crdb2spanner {pkg_version()}  Python {platform.python_version()}  Beam {beam}")
 
 
 @dev_app.command("init-emulator")

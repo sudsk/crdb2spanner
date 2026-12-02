@@ -100,13 +100,13 @@ tool version:
 
 ```bash
 export GCP_PROJECT=my-project REGION=europe-west2
-./scripts/build_worker_image.sh          # Cloud Build -> Artifact Registry repo "c2s"; LOCAL_DOCKER=1 to use docker
+crdb2spanner worker-image build          # Cloud Build -> Artifact Registry repo "c2s"; --local-docker to use docker
 export C2S_WORKER_IMAGE=<printed image URI>
 crdb2spanner load -c $CFG -- $DF --subnetwork <url> --no_use_public_ips --job_name c2s-load
 ```
 
-- The image is built for the Python and Apache Beam versions of the environment that runs the
-  script; submit the jobs from that same environment (Dataflow requires matching versions).
+- The image is built for the Python and Apache Beam versions of the installation that runs the
+  command; submit the jobs from that same environment (Dataflow requires matching versions).
 - With `C2S_WORKER_IMAGE` set, the tool adds `--sdk_container_image <image> --sdk_location container`
   to every Dataflow job; nothing is staged for the workers to install.
 - The worker service account needs `roles/artifactregistry.reader` (`gcp_setup.sh` grants it).
@@ -165,7 +165,7 @@ matches the project:
 |---|---|---|
 | `default` VPC exists, external IPs allowed | none | - |
 | No `default` VPC (common in organisation projects), external IPs allowed | `--subnetwork regions/<region>/subnetworks/<subnet>` (the VM's subnet, in the job's region; the full URL also works and is required for Shared VPC) | - |
-| External IPs not allowed (org policy `compute.vmExternalIpAccess`) | `--subnetwork <url> --no_use_public_ips` | Private Google Access on the subnet (workers reach Cloud Storage, Pub/Sub, Spanner), and either Cloud NAT so workers can `pip install` the package and its dependencies from PyPI, **or** a [pre-built worker image](#workers-without-pypi-access-pre-built-image) (`scripts/build_worker_image.sh`, then `C2S_WORKER_IMAGE`; no PyPI needed) |
+| External IPs not allowed (org policy `compute.vmExternalIpAccess`) | `--subnetwork <url> --no_use_public_ips` | Private Google Access on the subnet (workers reach Cloud Storage, Pub/Sub, Spanner), and either Cloud NAT so workers can `pip install` the package and its dependencies from PyPI, **or** a [pre-built worker image](#workers-without-pypi-access-pre-built-image) (`crdb2spanner worker-image build`, then `C2S_WORKER_IMAGE`; no PyPI needed) |
 | Shared VPC (the subnet URL names another project) | `--subnetwork <url in the host project>` | The Dataflow service agent `service-<project number>@dataflow-service-producer-prod.iam.gserviceaccount.com` and the worker service account need `roles/compute.networkUser` on that subnet |
 
 Find the VM's subnet, and whether it has an external IP (Cloud Shell):
