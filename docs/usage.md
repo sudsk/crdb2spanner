@@ -38,6 +38,7 @@ crdb2spanner load     -c $CFG -- <dataflow options>           # Parquet -> Spann
 crdb2spanner validate -c $CFG --as-of <T0>                     # exact compare at T0 (T0 is in snapshot.json)
 crdb2spanner schema apply -c $CFG --phase indexes             # after the load: each index built once
 
+crdb2spanner notify create -c $CFG                             # once per job: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c $CFG                         # one per table, cursor = T0: no gap, no overlap
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>   # streaming; see Operating CDC
 crdb2spanner validate -c $CFG                                  # any time while replicating
@@ -61,6 +62,7 @@ crdb2spanner snapshot -c $CFG
 crdb2spanner load     -c $CFG -- <dataflow options>
 crdb2spanner validate -c $CFG --as-of <T0>
 crdb2spanner sequences sync -c $CFG                  # promoted skip ranges -> this environment's values
+crdb2spanner notify create -c $CFG                             # once per job: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c $CFG
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
 
@@ -85,6 +87,7 @@ For a target that already holds the data as of a known CockroachDB timestamp: lo
 crdb2spanner convert -c $CFG                # mapping.json for this source (applies nothing)
 crdb2spanner schema check -c $CFG           # target schema matches the mapping; shadow tables, FK drops
 crdb2spanner schema apply -c $CFG --phase delta
+crdb2spanner notify create -c $CFG                             # once per job: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c $CFG --cursor <HLC>     # the timestamp the loaded data corresponds to
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
 crdb2spanner validate -c $CFG
@@ -116,6 +119,7 @@ crdb2spanner status   -c $CFG
 crdb2spanner pubsub create|delete|list -c $CFG                    # topics/subscriptions for the Pub/Sub sink
 crdb2spanner wave --template <yaml> --databases-file <txt> --steps assess,convert
 crdb2spanner dev init-emulator -c $CFG                            # local Spanner emulator instance + database
+crdb2spanner notify create|delete -c $CFG [--dry-run|--yes]       # bucket notification + Pub/Sub for gcs_notify
 crdb2spanner init [<folder>]                                      # starter job.yaml
 crdb2spanner worker-image build [--local-docker]                  # Dataflow worker image -> Artifact Registry
 crdb2spanner version

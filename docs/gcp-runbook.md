@@ -43,7 +43,7 @@ access scopes still have to be fixed on the VM itself (Prerequisites).
 This creates:
 - the bucket
 - the Spanner instance: 100 processing units, regional, around $0.10–0.15 an hour; delete it afterwards
-- the Pub/Sub topic and subscription `c2s-torture-cdc-files`, plus a bucket notification for `torture/cdc/`
+- the Pub/Sub topic and subscription `c2s-torture-cdc-files`, plus a bucket notification for `torture/cdc/` (for the test suites; for your own jobs run `crdb2spanner notify create -c job.yaml`, which does the same for the job's `cdc.files_read_path` and `cdc.notify_subscription`)
 - the Dataflow worker service account `c2s-dataflow`, with roles `dataflow.worker`, `spanner.databaseUser`, `pubsub.subscriber` and object admin on the bucket
 - roles for the VM's service account: `spanner.databaseAdmin`, `dataflow.developer`, object admin on the bucket, and permission to run jobs as the worker service account
 

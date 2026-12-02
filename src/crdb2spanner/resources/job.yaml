@@ -37,7 +37,8 @@ cdc:
   sink: files
   files_sink_uri: gs://${BUCKET}/my-database/cdc?AUTH=implicit
   files_read_path: gs://${BUCKET}/my-database/cdc
-  # bucket notifications for my-database/cdc/ -> this subscription (replicate --source gcs_notify)
+  # bucket notifications for my-database/cdc/ -> this subscription (replicate --source gcs_notify);
+  # created by: crdb2spanner notify create -c job.yaml
   notify_subscription: projects/${GCP_PROJECT}/subscriptions/c2s-my-database-cdc
   resolved_interval: 10s
   min_checkpoint_frequency: 10s

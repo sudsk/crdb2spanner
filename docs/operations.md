@@ -8,7 +8,7 @@ Shared by the full migration, data-only and CDC-only paths ([usage](usage.md)).
 
 | `--source` | Reads | Use |
 |---|---|---|
-| `gcs_notify` | Changefeed files in Cloud Storage, announced by bucket notifications on one Pub/Sub subscription (`cdc.notify_subscription`) | Dataflow streaming. The usual choice on GCP |
+| `gcs_notify` | Changefeed files in Cloud Storage, announced by bucket notifications on one Pub/Sub subscription (`cdc.notify_subscription`) | Dataflow streaming. The usual choice on GCP. Set up once per job with `crdb2spanner notify create` |
 | `files` | Changefeed files (`gs://` or a local directory). Without `--follow`: one batch pass over what exists. With `--follow`: keeps picking up new files | Locally, `--follow` polls every few seconds; on Dataflow it is a streaming job |
 | `pubsub` | One Pub/Sub topic per table (changefeed sink `gcpubsub://`) | When the changefeeds write to Pub/Sub instead of files |
 
