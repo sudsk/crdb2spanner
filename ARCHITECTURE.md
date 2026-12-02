@@ -1,4 +1,4 @@
-# Architecture: crdbtospanner
+# Architecture: crdb2spanner
 
 Version 0.1 (design) · Target: Cloud Spanner, **PostgreSQL dialect** · Runtime: Python 3.11+, Apache Beam on Dataflow
 

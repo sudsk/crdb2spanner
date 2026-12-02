@@ -41,7 +41,7 @@ Windows works too, with Docker Desktop + WSL2: run everything inside the WSL Ubu
 ## 2. Install the tool
 
 ```bash
-git clone <this repo> crdbtospanner && cd crdbtospanner
+git clone https://github.com/sudsk/crdb2spanner && cd crdb2spanner
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q            # unit + DirectRunner pipeline tests, no containers needed
