@@ -27,7 +27,10 @@ bucket.
 
 ## 1. One-off setup (idempotent)
 
+The setup script lives in the repository (the installed command doesn't need it), so clone it wherever you run the setup:
+
 ```bash
+git clone https://github.com/sudsk/crdb2spanner && cd crdb2spanner
 export GCP_PROJECT=my-project REGION=europe-west2 BUCKET=my-project-c2s SPANNER_INSTANCE=c2s-test
 ./scripts/gcp_setup.sh                       # on the VM, if its service account may change IAM (rare)
 VM_SA=<n>-compute@developer.gserviceaccount.com ./scripts/gcp_setup.sh   # from Cloud Shell, as yourself

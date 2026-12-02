@@ -17,21 +17,36 @@ Google Cloud has a guided, minimal-downtime path to Spanner for MySQL and Postgr
 
 ## Install
 
-Install the command once; keep job YAMLs, state and logs in any folder you like.
+Install the command once; keep job YAMLs, state and logs in any folder you like. Needs Python 3.10+ and `git` (pip fetches the tool from GitHub).
+
+**Shared VM or jumpbox** (an admin, once):
 
 ```bash
-pipx install git+https://github.com/sudsk/crdb2spanner      # or: pip install git+https://... in a venv
-crdb2spanner version                                        # tool, Python and Beam versions
-
-crdb2spanner init ~/migrations/uat                          # writes a commented job.yaml to fill in
-cd ~/migrations/uat
-crdb2spanner assess -c job.yaml                             # state and logs: ./.local/jobs/<job_id>/
+sudo apt-get install -y python3-venv git                        # Debian/Ubuntu
+sudo python3 -m venv /opt/crdb2spanner
+sudo /opt/crdb2spanner/bin/pip install git+https://github.com/sudsk/crdb2spanner
+sudo ln -sf /opt/crdb2spanner/bin/crdb2spanner /usr/local/bin/crdb2spanner
+crdb2spanner version                                            # tool, Python and Beam versions
 ```
 
-- **Shared VM:** install once for everyone, e.g. `python3 -m venv /opt/crdb2spanner && /opt/crdb2spanner/bin/pip install git+https://github.com/sudsk/crdb2spanner && ln -s /opt/crdb2spanner/bin/crdb2spanner /usr/local/bin/`.
+To upgrade, re-run the `pip install` with `--upgrade --force-reinstall`; add `@<tag or commit>` to the URL to pin a version.
+
+**Your own machine:** `pipx install git+https://github.com/sudsk/crdb2spanner` (or `pip install` it in a virtualenv).
+
+**Then, each user:**
+
+```bash
+gcloud auth application-default login       # or rely on the VM's service account
+crdb2spanner init ~/migrations/uat          # writes a commented job.yaml to fill in
+cd ~/migrations/uat
+export GCP_PROJECT=... SPANNER_INSTANCE=... BUCKET=...   # used by ${...} in job.yaml
+crdb2spanner assess -c job.yaml             # state and logs: ./.local/jobs/<job_id>/
+```
+
+- **GCP project setup** (APIs, bucket, service accounts, Pub/Sub notification) is done once per project: [GCP runbook](docs/gcp-runbook.md).
 - **Where state goes:** `<work_dir>/<job_id>/` holds the mapping, DDL, `snapshot.json` (T0), `state.json` (changefeed IDs) and `logs/` (one log file per command run). `work_dir` defaults to `./.local/jobs` under the folder you run from; set it in the job YAML, or with `C2S_WORK_DIR`, to keep state elsewhere. Keep this folder: it is how later steps find T0 and the changefeeds.
 - **Dataflow workers** get the tool from the installation that submits the job (a wheel built on the fly), or from a pre-built image: `crdb2spanner worker-image build`, then `export C2S_WORKER_IMAGE=<printed URI>`. The workers' Python and Beam versions must match the installation's, which the image tag records.
-- Python 3.10+. The repository checkout is only needed to develop the tool or run the test suites ([development](docs/development.md)).
+- The repository checkout is only needed to develop the tool or run the test suites ([development](docs/development.md)).
 
 ## Usage
 
