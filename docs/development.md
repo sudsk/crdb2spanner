@@ -21,7 +21,7 @@ See [test-environment.md](test-environment.md) for the machine setup and the sam
 crdb2spanner/
 ├── README.md · ARCHITECTURE.md · PROVENANCE.md
 ├── docker-compose.yml           # CockroachDB + movr, Spanner emulator, Pub/Sub emulator
-├── docs/                        # usage, operations, incompatibilities, type-mapping, gcp-runbook,
+├── docs/                        # usage, operations, incompatibilities, type-mapping, gcp-runbook, test-project,
 │                                # status, development, comparison, test-environment
 ├── examples/                    # job.local.yaml, job.gcp.yaml, wave.template.yaml
 ├── scripts/                     # local_e2e.sh, e2e_torture.sh, e2e_multiregion.sh, e2e_gc_window.sh,

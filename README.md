@@ -52,7 +52,7 @@ export GCP_PROJECT=... SPANNER_INSTANCE=... BUCKET=...   # used by ${...} in job
 crdb2spanner assess -c job.yaml             # state and logs: ./.local/jobs/<job_id>/
 ```
 
-- **GCP project setup** (APIs, bucket, service accounts) is done once per project: [GCP runbook](docs/gcp-runbook.md). Each job then needs its CDC notification: `crdb2spanner notify create -c job.yaml` (topic, subscription and bucket notification for its CDC folder).
+- **GCP environment** (identities, CockroachDB access, network, target databases; a checklist for the platform team): [GCP runbook](docs/gcp-runbook.md). Each job then needs its CDC notification: `crdb2spanner notify create -c job.yaml` (topic, subscription and bucket notification for its CDC folder).
 - **Where state goes:** `<work_dir>/<job_id>/` holds the mapping, DDL, `snapshot.json` (T0), `state.json` (changefeed IDs) and `logs/` (one log file per command run). `work_dir` defaults to `./.local/jobs` under the folder you run from; set it in the job YAML, or with `C2S_WORK_DIR`, to keep state elsewhere. Keep this folder: it is how later steps find T0 and the changefeeds.
 - **Dataflow workers** get the tool from the installation that submits the job (a wheel built on the fly), or from a pre-built image: `crdb2spanner worker-image build`, then `export C2S_WORKER_IMAGE=<printed URI>`. The workers' Python and Beam versions must match the installation's, which the image tag records.
 - The repository checkout is only needed to develop the tool or run the test suites ([development](docs/development.md)).
@@ -88,10 +88,10 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 ## Prerequisites
 
 - CockroachDB **v23.1+** (tested: v24.3) with `kv.rangefeed.enabled = true`, and changefeed licensing in place.
-- A **read-only** migration user: `SELECT`, `CHANGEFEED` and `EXTERNALIOIMPLICITACCESS`, no `CREATE` ([exact grants](docs/gcp-runbook.md#source-cockroachdb-user-least-privilege)).
-- Network egress from CockroachDB to Cloud Storage (changefeeds and `EXPORT` push data out). Dataflow never connects to CockroachDB ([network paths](docs/gcp-runbook.md#network-paths)).
+- A **read-only** migration user: `SELECT`, `CHANGEFEED` and `EXTERNALIOIMPLICITACCESS`, no `CREATE` ([exact grants](docs/gcp-runbook.md#3-source-cockroachdb-user)).
+- Network egress from CockroachDB to Cloud Storage (changefeeds and `EXPORT` push data out). Dataflow never connects to CockroachDB ([network paths](docs/gcp-runbook.md#4-network)).
 - A Spanner instance with a **PostgreSQL-dialect** database (the dialect can't be changed later; check databases created by someone else).
-- A GCP project with Dataflow, Pub/Sub and Cloud Storage enabled, plus three identities: the CockroachDB migration user, the operator, and the Dataflow worker service account ([identities and access](docs/gcp-runbook.md#identities-and-access), including a checklist for a platform team; `scripts/gcp_setup.sh` sets up a test project).
+- A GCP project with Dataflow, Pub/Sub and Cloud Storage enabled, plus three identities: the CockroachDB migration user, the operator, and the Dataflow worker service account ([identities and access](docs/gcp-runbook.md#2-identities-and-access), including a checklist for a platform team; `scripts/gcp_setup.sh` sets up a [test project](docs/test-project.md)).
 - No source schema changes are required. Tables without a primary key (hidden `rowid`) are migrated with a bit-reversed key on Spanner, or with a natural key set in `primary_key_overrides`. Tables that use `diff`-dependent features (natural-key overrides) need their changefeed created `WITH diff`, which `changefeed create` does automatically.
 
 ## Known limitations (v0.1)
@@ -110,7 +110,8 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 | [Operations](docs/operations.md) | Operating CDC, cutover, re-running and recovery |
 | [How incompatibilities are handled](docs/incompatibilities.md) | Keys, sequences, types, columns, indexes, constraints, table options |
 | [Type mapping](docs/type-mapping.md) | CockroachDB → Spanner types and value conversions |
-| [GCP runbook](docs/gcp-runbook.md) | Project setup, IAM, networking, worker image, troubleshooting |
+| [GCP runbook](docs/gcp-runbook.md) | Running in an organisation's environment: platform-team checklist, identities, CockroachDB access, network, worker image, first run, troubleshooting |
+| [Test project on GCP](docs/test-project.md) | Our scripted end-to-end test on a throwaway project (`gcp_setup.sh`, `e2e_gcp.sh`) |
 | [Architecture](ARCHITECTURE.md) | Design: T0, changefeeds, strict mode, pipelines |
 | [Status](docs/status.md) | Test status and implementation status |
 | [Development and self-test](docs/development.md) | Local demo, test suites, repository layout |
