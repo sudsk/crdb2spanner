@@ -90,8 +90,8 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 - CockroachDB **v23.1+** (tested: v24.3) with `kv.rangefeed.enabled = true`, and changefeed licensing in place.
 - A **read-only** migration user: `SELECT`, `CHANGEFEED` and `EXTERNALIOIMPLICITACCESS`, no `CREATE` ([exact grants](docs/gcp-runbook.md#source-cockroachdb-user-least-privilege)).
 - Network egress from CockroachDB to Cloud Storage (changefeeds and `EXPORT` push data out). Dataflow never connects to CockroachDB ([network paths](docs/gcp-runbook.md#network-paths)).
-- A Spanner instance with a **PostgreSQL-dialect** database.
-- A GCP project with Dataflow, Pub/Sub and Cloud Storage enabled, plus service accounts and roles (`scripts/gcp_setup.sh`, [Spanner roles](docs/gcp-runbook.md#spanner-roles)).
+- A Spanner instance with a **PostgreSQL-dialect** database (the dialect can't be changed later; check databases created by someone else).
+- A GCP project with Dataflow, Pub/Sub and Cloud Storage enabled, plus three identities: the CockroachDB migration user, the operator, and the Dataflow worker service account ([identities and access](docs/gcp-runbook.md#identities-and-access), including a checklist for a platform team; `scripts/gcp_setup.sh` sets up a test project).
 - No source schema changes are required. Tables without a primary key (hidden `rowid`) are migrated with a bit-reversed key on Spanner, or with a natural key set in `primary_key_overrides`. Tables that use `diff`-dependent features (natural-key overrides) need their changefeed created `WITH diff`, which `changefeed create` does automatically.
 
 ## Known limitations (v0.1)

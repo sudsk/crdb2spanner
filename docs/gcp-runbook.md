@@ -117,6 +117,41 @@ crdb2spanner load -c $CFG -- $DF --subnetwork <url> --no_use_public_ips --job_na
   that restrict Cloud Build's default service account may need `gcloud builds submit
   --service-account ...`, or `LOCAL_DOCKER=1` from a machine with docker.
 
+## Identities and access
+
+Three identities take part, and only one of them is a CockroachDB login:
+
+| Identity | Used by | Needs |
+|---|---|---|
+| **CockroachDB migration user** (SQL login) | the CLI on the operator machine: `assess`, `snapshot` (EXPORT), `changefeed create/cancel`, `validate`, `sequences sync` | read-only grants, see [below](#source-cockroachdb-user-least-privilege); TLS (CA certificate) plus password or client certificate |
+| **Operator** (the VM's service account, or a user via `gcloud auth application-default login`) | the CLI: schema apply, job submission, `validate`, `notify create` | `roles/spanner.databaseAdmin` on the target databases (or instance); `roles/dataflow.developer` on the project; `roles/iam.serviceAccountUser` on the worker service account; `roles/storage.objectAdmin` on the migration bucket; for `notify create`, `roles/pubsub.editor` and `storage.buckets.update` on the bucket (or a platform admin runs `notify create --dry-run`'s commands) |
+| **Dataflow worker service account** | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker`; `roles/spanner.databaseUser` on the target databases (or the DML-only custom role `c2sSpannerDml`: `WORKER_SPANNER_ROLE=dml ./scripts/gcp_setup.sh`, which leaves out DDL); `roles/storage.objectAdmin` on the bucket (snapshot, CDC files, temp, DLQ); `roles/pubsub.subscriber` on the notification subscription; `roles/artifactregistry.reader` when using the worker image |
+
+**The CockroachDB nodes also need an identity for Cloud Storage**, because they write the `EXPORT`
+and changefeed files themselves:
+
+- nodes on GCE or GKE in a GCP project: `AUTH=implicit` in the `gs://` URIs, and the nodes' service
+  account gets `roles/storage.objectAdmin` on the bucket (plus `EXTERNALIOIMPLICITACCESS` for the
+  migration user);
+- nodes elsewhere: `AUTH=specified` with a service account key in `cdc.sink_credentials_b64`. Many
+  organisations block service account keys, so check this early.
+
+**Target databases created by a platform team:**
+
+- They must be **PostgreSQL dialect**; the dialect cannot be changed after creation. Check with
+  `gcloud spanner databases describe <db> --instance <instance> --format='value(databaseDialect)'`;
+  `GOOGLE_STANDARD_SQL` means recreate it with `--database-dialect=POSTGRESQL` (while it is empty).
+- Run `schema apply --phase tables` without `--create-database`.
+- Use one job YAML per source database, each with its own `job_id`, source database and target
+  database.
+
+**Checklist to hand to the platform team:** the CockroachDB user and grants, `kv.rangefeed.enabled`,
+changefeed licence; where the CockroachDB nodes run (decides `AUTH=implicit` or `specified`); a bucket in
+the Spanner region; the worker service account and the roles above; a Dataflow subnetwork with
+Private Google Access and the worker firewall rule (TCP 12345-12346), plus Cloud NAT or the pre-built
+worker image; operator access to the CockroachDB SQL endpoint (port 26257) and its CA certificate;
+PostgreSQL-dialect target databases.
+
 ## Source CockroachDB user (least privilege)
 
 The tool only reads the source. It never creates tables, temp tables or schema objects there, so
@@ -151,13 +186,6 @@ connects to CockroachDB, so there is no inbound path from Google Cloud to the so
 | Operator machine | Google APIs (Spanner, Dataflow, Storage) | 443 | schema apply, job submission, `validate` |
 | Dataflow workers | Google APIs (Storage, Pub/Sub, Spanner, Artifact Registry) | 443 | through Private Google Access when workers have no external IP |
 | Dataflow workers | Dataflow workers | 12345-12346 | worker-to-worker traffic (needed by every Dataflow job) |
-
-## Spanner roles
-
-| Principal | Role | Why |
-|---|---|---|
-| Operator | `roles/spanner.databaseAdmin` on the instance | creates the database, applies the DDL phases, runs `validate` |
-| Dataflow worker service account | `roles/spanner.databaseUser` on the instance (default), or the DML-only custom role `c2sSpannerDml` (`WORKER_SPANNER_ROLE=dml ./scripts/gcp_setup.sh`) | reads and writes rows, including the strict-mode shadow tables; never changes the schema. `databaseUser` also allows DDL, which the custom role leaves out |
 
 ## Networking for Dataflow workers
 
