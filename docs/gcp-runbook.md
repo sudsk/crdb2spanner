@@ -27,12 +27,17 @@ push files to Cloud Storage; Dataflow reads them and writes to Spanner.
 
 ### Environment values
 
-Fill these in once; the commands below use the same names.
+Fill these in once; the commands below use the same names. The resources can sit in different projects; when they are all in one, use the same project for every row.
 
 | Name in this runbook | What | Value |
 |---|---|---|
-| `PROJECT`, `REGION` | GCP project and region of Spanner, the bucket and Dataflow | |
-| `INSTANCE` | Spanner instance | |
+| `SPANNER_PROJECT`, `INSTANCE` | project and Spanner instance (`target.project`, `target.instance`) | |
+| `REGION` | the Spanner instance's region; the bucket and Dataflow jobs should be in it too | |
+| `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`); the worker service account and the subnet belong here, or to the Shared VPC host | |
+| `BUCKET_PROJECT` | project that owns the migration bucket | |
+| `PUBSUB_PROJECT` | project of the notification topic and subscription (`cdc.notify_subscription`) | |
+| CockroachDB VMs project | project and zones of the CockroachDB node VMs | |
+| operator machine project | project and zone of the jumpbox | |
 | target databases | one Spanner database per source database (PostgreSQL dialect) | |
 | source databases | CockroachDB databases to migrate | |
 | `CRDB_HOST` | CockroachDB SQL endpoint (load balancer or node), port 26257 | |
@@ -130,22 +135,28 @@ has `roles/spanner.databaseAdmin` on the instance.
 **Done when**, for each database:
 
 ```bash
-gcloud spanner databases describe DB --instance INSTANCE --project PROJECT --format='value(databaseDialect)'   # POSTGRESQL
+gcloud spanner databases describe DB --instance INSTANCE --project SPANNER_PROJECT --format='value(databaseDialect)'   # POSTGRESQL
 ```
 
 ### A5. Service accounts and IAM
 
-*Who: GCP platform team.*
+*Who: GCP platform team.* Grant each role in the project that owns the resource: Spanner roles in
+`SPANNER_PROJECT`, Dataflow roles in `DATAFLOW_PROJECT`, bucket roles on the bucket (in
+`BUCKET_PROJECT`), Pub/Sub roles in `PUBSUB_PROJECT`. If the notification topic is not in the bucket's
+project, `BUCKET_PROJECT`'s Cloud Storage service agent
+(`service-<BUCKET_PROJECT number>@gs-project-accounts.iam.gserviceaccount.com`) needs
+`roles/pubsub.publisher` on the topic; `notify create` normally grants it when the operator has
+rights on both.
 
 | Identity | Used by | Roles |
 |---|---|---|
-| **Operator** (the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate`, `notify create` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on the project · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket · for `notify create`: `roles/pubsub.editor` and `storage.buckets.update` on the bucket (or a platform admin runs the commands `notify create --dry-run` prints) |
+| **Operator** (the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate`, `notify create` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket · for `notify create`: `roles/pubsub.editor` and `storage.buckets.update` on the bucket (or a platform admin runs the commands `notify create --dry-run` prints) |
 | **Dataflow worker service account** | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker` · `roles/spanner.databaseUser` on the target databases (or the DML-only role below) · `roles/storage.objectAdmin` on the bucket · `roles/pubsub.subscriber` on the job's notification subscription · `roles/artifactregistry.reader` if the worker image is used |
 
 Optional DML-only role for the workers (`databaseUser` also allows DDL):
 
 ```bash
-gcloud iam roles create c2sSpannerDml --project PROJECT --title "crdb2spanner Spanner DML (no DDL)" \
+gcloud iam roles create c2sSpannerDml --project SPANNER_PROJECT --title "crdb2spanner Spanner DML (no DDL)" \
   --permissions spanner.databases.beginOrRollbackReadWriteTransaction,spanner.databases.beginReadOnlyTransaction,spanner.databases.read,spanner.databases.select,spanner.databases.write,spanner.databases.get,spanner.sessions.create,spanner.sessions.delete,spanner.sessions.get,spanner.sessions.list,spanner.instances.get
 ```
 
@@ -171,7 +182,7 @@ Google Access on. They need Python packages at startup, so provide **one** of:
   PyPI access needed.
 
 Shared VPC: use the subnet's full URL, and grant `roles/compute.networkUser` on it to the Dataflow
-service agent (`service-PROJECT_NUMBER@dataflow-service-producer-prod.iam.gserviceaccount.com`) and
+service agent (`service-<DATAFLOW_PROJECT number>@dataflow-service-producer-prod.iam.gserviceaccount.com`) and
 the worker service account.
 
 **Done when:**
@@ -206,7 +217,7 @@ crdb2spanner init ~/migrations/<env>          # writes a commented job.yaml
 cd ~/migrations/<env>
 ```
 
-In `job.yaml`, set `job_id`, `source.database`, `source.dsn` (or `dsn_secret`), `target.database`, and
+In `job.yaml`, set `job_id`, `source.database`, `source.dsn` (or `dsn_secret`), `target.project` / `target.instance` / `target.database`, `cdc.notify_subscription` (`projects/PUBSUB_PROJECT/subscriptions/...`), and
 the job's folder in the bucket in `snapshot.*`, `cdc.*` and `apply.dlq_path`. Keep `?AUTH=implicit` on
 `snapshot.export_uri` and `cdc.files_sink_uri`. Example DSN:
 `postgresql://c2s_migrator:${CRDB_PASSWORD}@CRDB_HOST:26257/app_db?sslmode=verify-full&sslrootcert=ca.crt`.
@@ -214,9 +225,10 @@ the job's folder in the bucket in `snapshot.*`, `cdc.*` and `apply.dlq_path`. Ke
 Per shell:
 
 ```bash
-export GCP_PROJECT=PROJECT REGION=REGION SPANNER_INSTANCE=INSTANCE BUCKET=BUCKET CRDB_PASSWORD=...
+export GCP_PROJECT=SPANNER_PROJECT REGION=REGION SPANNER_INSTANCE=INSTANCE BUCKET=BUCKET CRDB_PASSWORD=...
+export DATAFLOW_PROJECT=DATAFLOW_PROJECT                     # same as GCP_PROJECT if one project
 CFG=job.yaml
-DF=(--runner DataflowRunner --project $GCP_PROJECT --region $REGION
+DF=(--runner DataflowRunner --project $DATAFLOW_PROJECT --region $REGION
     --temp_location gs://$BUCKET/dataflow/tmp --staging_location gs://$BUCKET/dataflow/staging
     --service_account_email WORKER_SA
     --subnetwork regions/$REGION/subnetworks/SUBNET --no_use_public_ips)
@@ -225,7 +237,7 @@ DF=(--runner DataflowRunner --project $GCP_PROJECT --region $REGION
 Without Cloud NAT, build the worker image once per tool version and use it for every job:
 
 ```bash
-crdb2spanner worker-image build --project $GCP_PROJECT --region $REGION    # or --local-docker
+crdb2spanner worker-image build --project $DATAFLOW_PROJECT --region $REGION    # or --local-docker
 export C2S_WORKER_IMAGE=<printed image URI>
 ```
 
