@@ -91,7 +91,7 @@ crdb2spanner changefeed cancel -c $CFG
 ```
 
 How the workers get the code: with `C2S_WORKER_IMAGE` set, they run on that pre-built image
-(see the [GCP runbook](gcp-runbook.md#worker-image-no-pypi-access)). Otherwise the tool builds a
+(see the [GCP runbook](gcp-runbook.md#b1-configure)). Otherwise the tool builds a
 wheel of the installed package and adds `--extra_package`, and the workers install its dependencies
 from PyPI at startup. Passing your own `--extra_package`,
 `--setup_file` or `--sdk_container_image` turns both off.
@@ -99,8 +99,8 @@ from PyPI at startup. Passing your own `--extra_package`,
 ## Networking for Dataflow workers
 
 The options for each kind of network (no `default` VPC, no external IPs, Shared VPC) are in the
-[GCP runbook](gcp-runbook.md#dataflow-networking); the worker image is described
-[there too](gcp-runbook.md#worker-image-no-pypi-access).
+[GCP runbook](gcp-runbook.md#a6-network); the worker image is described
+[there too](gcp-runbook.md#b1-configure).
 
 Find the VM's subnet, and whether it has an external IP (Cloud Shell):
 
@@ -120,8 +120,8 @@ Step by step, add them after `$DF`: `crdb2spanner load -c $CFG -- $DF --subnetwo
 | `Service account c2s-dataflow@… does not exist` right after it was created | IAM propagation delay | `gcp_setup.sh` retries for up to 2 minutes; otherwise re-run it (idempotent) |
 | `PERMISSION_DENIED … pubsub.subscriptions.consume` on `subscriptions seek` | VM service account had only viewer access to the subscription | Re-run `gcp_setup.sh` (now grants subscriber on that subscription), or skip the seek on a first run |
 | CockroachDB `EXPORT` / changefeed: permission or credential errors writing `gs://` | VM scopes, or no bucket role for the VM service account | Fix scopes (above); re-run `gcp_setup.sh` with `VM_SA` |
-| Dataflow: `Network default is not accessible to Dataflow Service account or does not exist` | Project has no `default` VPC | `--subnetwork <url>` ([GCP runbook](gcp-runbook.md#dataflow-networking)) |
-| Dataflow workers stuck installing packages, or `pip` timeouts in worker logs | Workers without external IPs and no Cloud NAT | Cloud NAT on the subnet, or a [pre-built worker image](gcp-runbook.md#worker-image-no-pypi-access) |
+| Dataflow: `Network default is not accessible to Dataflow Service account or does not exist` | Project has no `default` VPC | `--subnetwork <url>` ([GCP runbook](gcp-runbook.md#a6-network)) |
+| Dataflow workers stuck installing packages, or `pip` timeouts in worker logs | Workers without external IPs and no Cloud NAT | Cloud NAT on the subnet, or a [pre-built worker image](gcp-runbook.md#b1-configure) |
 | Dataflow rejects the job's Python version | No worker image for the submitting Python version | Submit from a Python 3.12 venv (Prerequisites) |
 | Warning: temp bucket has soft-delete enabled | Cost notice only | Optionally turn off soft delete on the bucket |
 | Warning: `.whl … must be binary-compatible with the worker runtime` | The package is pure Python | Ignore |

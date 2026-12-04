@@ -1,213 +1,333 @@
-# GCP runbook: migrating an existing CockroachDB cluster
+# GCP runbook: migrating an existing CockroachDB cluster to Spanner
 
-How to set up and run crdb2spanner in an organisation's Google Cloud environment: an existing
-CockroachDB cluster, Spanner databases and networks managed by a platform team, organisation
-policies (no external IPs, no default VPC, restricted service account keys). For our own throwaway
-test project, see [test-project.md](test-project.md).
+For an organisation's Google Cloud environment: an existing CockroachDB cluster, Spanner databases
+and networks managed by a platform team, organisation policies (no external IPs, no default VPC,
+restricted service account keys). Our own scripted test project is in [test-project.md](test-project.md).
+
+## 0. Overview
+
+crdb2spanner copies each CockroachDB database to a Spanner (PostgreSQL dialect) database: a
+consistent snapshot as of one timestamp (T0), then every change made after T0, until cutover.
 
 ```
-                     operator machine (jumpbox) ── crdb2spanner CLI ── SQL :26257 ──► CockroachDB
-                                                                                         │ (nodes write
- CockroachDB nodes ──EXPORT AS OF T0──► gs://BUCKET/<job>/snapshot ──Dataflow batch──────► Spanner
-                   ──changefeeds──────► gs://BUCKET/<job>/cdc ──notification──► Pub/Sub   │
-                                                    └──────────Dataflow streaming────────► Spanner
+ operator machine ── crdb2spanner CLI ── SQL :26257 ──► CockroachDB (read-only user)
+                                                           │ the nodes write files
+ CockroachDB nodes ──EXPORT AS OF T0──► gs://BUCKET/<job>/snapshot ──Dataflow batch─────► Spanner
+                   ──changefeeds──────► gs://BUCKET/<job>/cdc ──notification──► Pub/Sub    ▲
+                                                    └──────────Dataflow streaming───────────┘
 ```
 
 Nothing in Google Cloud connects to CockroachDB except the operator machine. The CockroachDB nodes
-push files to Cloud Storage; Dataflow reads those files and writes to Spanner.
+push files to Cloud Storage; Dataflow reads them and writes to Spanner.
 
-## 1. Checklist for the platform team
-
-| # | Item | Notes |
+| Who | Does | Section |
 |---|---|---|
-| 1 | CockroachDB migration user and grants | [§3](#3-source-cockroachdb-user) |
-| 2 | `kv.rangefeed.enabled = true`; changefeed licence in place | cluster setting, set by a CockroachDB admin |
-| 3 | Where the CockroachDB nodes run | GCE / GKE: `AUTH=implicit` ([§2](#cockroachdb-nodes-writing-to-cloud-storage)); elsewhere: `AUTH=specified` |
-| 4 | Cloud Storage bucket in the Spanner region | snapshot, change files, Dataflow temp, dead-letter queue |
-| 5 | Dataflow worker service account and its roles | [§2](#2-identities-and-access) |
-| 6 | Operator identity and its roles; the tool installed on the operator machine | [§2](#2-identities-and-access), [§6](#6-install-and-first-run) |
-| 7 | Network: operator → CockroachDB `:26257` (and the cluster's CA certificate); CockroachDB nodes → Cloud Storage | [§4](#4-network) |
-| 8 | Dataflow subnetwork with Private Google Access, worker firewall rule (TCP 12345-12346), Cloud NAT **or** an Artifact Registry repository for the worker image | [§4](#4-network) |
-| 9 | Spanner databases in the **PostgreSQL dialect**, one per source database | [§5](#5-target-spanner-databases) |
+| Platform team (GCP, network, CockroachDB admins) | one-off setup, each item verified | [Part A](#part-a-prepare-platform-team) |
+| Migration operator | runs the tool, phase by phase | [Part B](#part-b-run-operator) |
 
-## 2. Identities and access
+### Environment values
 
-Three identities take part, and only one of them is a CockroachDB login:
+Fill these in once; the commands below use the same names.
 
-| Identity | Used by | Needs |
+| Name in this runbook | What | Value |
 |---|---|---|
-| **CockroachDB migration user** (SQL login) | the CLI: `assess`, `snapshot` (EXPORT), `changefeed create/cancel`, `validate`, `sequences sync` | read-only grants ([§3](#3-source-cockroachdb-user)); TLS with the cluster's CA certificate, plus a password or client certificate |
-| **Operator** (the jumpbox's service account, or a user via `gcloud auth application-default login`) | the CLI: schema apply, job submission, `validate`, `notify create` | `roles/spanner.databaseAdmin` on the target databases (or instance); `roles/dataflow.developer` on the project; `roles/iam.serviceAccountUser` on the worker service account; `roles/storage.objectAdmin` on the bucket; for `notify create`: `roles/pubsub.editor` and `storage.buckets.update` on the bucket, or a platform admin runs the commands that `notify create --dry-run` prints |
-| **Dataflow worker service account** | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker`; `roles/spanner.databaseUser` on the target databases (or a DML-only custom role, below); `roles/storage.objectAdmin` on the bucket; `roles/pubsub.subscriber` on the notification subscription; `roles/artifactregistry.reader` when using the worker image |
+| `PROJECT`, `REGION` | GCP project and region of Spanner, the bucket and Dataflow | |
+| `INSTANCE` | Spanner instance | |
+| target databases | one Spanner database per source database (PostgreSQL dialect) | |
+| source databases | CockroachDB databases to migrate | |
+| `CRDB_HOST` | CockroachDB SQL endpoint (load balancer or node), port 26257 | |
+| CockroachDB node VMs | the VMs running CockroachDB (for [A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
+| `c2s_migrator` | CockroachDB migration user | |
+| `ca.crt` | the cluster's CA certificate | |
+| operator machine | where the tool runs (jumpbox) | |
+| `BUCKET` | migration bucket | |
+| `WORKER_SA` | Dataflow worker service account | |
+| `SUBNET` | Dataflow subnetwork | |
+| worker packages | Cloud NAT, or the Artifact Registry repository for the worker image | |
 
-**DML-only role for the workers** (optional; `databaseUser` also allows DDL):
 
-```bash
-gcloud iam roles create c2sSpannerDml --project P --title "crdb2spanner Spanner DML (no DDL)" \
-  --permissions spanner.databases.beginOrRollbackReadWriteTransaction,spanner.databases.beginReadOnlyTransaction,spanner.databases.read,spanner.databases.select,spanner.databases.write,spanner.databases.get,spanner.sessions.create,spanner.sessions.delete,spanner.sessions.get,spanner.sessions.list,spanner.instances.get
-```
+## Part A: Prepare (platform team)
 
-The operator machine needs the `cloud-platform` access scope if it uses its VM service account
-(otherwise `ACCESS_TOKEN_SCOPE_INSUFFICIENT`); IAM roles then decide what it can do.
+Each item lists what to set up and how to verify it. Record progress in the
+[readiness checklist](#appendix-readiness-checklist).
 
-### CockroachDB nodes writing to Cloud Storage
+### A1. CockroachDB: migration user and cluster settings
 
-`EXPORT` and changefeeds are run by the CockroachDB nodes, so the nodes' identity writes the files.
-
-**Nodes on GCE VMs (or GKE) — `AUTH=implicit`**, the usual case:
-
-1. The nodes' service account gets `roles/storage.objectAdmin` on the bucket.
-2. **The VMs' access scopes must allow writing to Cloud Storage.** GCE's default scopes give Cloud
-   Storage *read-only*, so `EXPORT` and changefeeds fail with a permission error even when the IAM
-   role is right. Check:
-   ```bash
-   gcloud compute instances describe NODE --zone Z --format='value(serviceAccounts[0].scopes)'
-   ```
-   It needs `cloud-platform` or `devstorage.read_write`. Scopes can only be changed while a VM is
-   stopped: plan a rolling change, one node at a time, so the cluster stays available
-   (`gcloud compute instances set-service-account NODE --zone Z --service-account SA --scopes cloud-platform`).
-3. The nodes' subnet needs Private Google Access if the nodes have no external IP.
-4. The migration user needs `EXTERNALIOIMPLICITACCESS` ([§3](#3-source-cockroachdb-user)).
-5. Job YAML: `?AUTH=implicit` on `snapshot.export_uri` and `cdc.files_sink_uri`.
-
-**Nodes outside Google Cloud — `AUTH=specified`:** a service account key, base64-encoded, in
-`cdc.sink_credentials_b64`. Many organisations block service account keys; agree this early.
-
-## 3. Source CockroachDB user
-
-The tool only reads the source: no tables, temp tables or schema objects are created there.
+*Who: CockroachDB admin.* The tool only reads the source: it creates no tables, temp tables or
+schema objects there.
 
 ```sql
 CREATE USER c2s_migrator WITH PASSWORD '...';                    -- or certificate auth
-GRANT CONNECT ON DATABASE app_db TO c2s_migrator;                -- each source database
+GRANT CONNECT ON DATABASE app_db TO c2s_migrator;                -- for each source database:
 USE app_db;
 GRANT USAGE ON SCHEMA public TO c2s_migrator;
 GRANT SELECT ON TABLE public.* TO c2s_migrator;                  -- assess, EXPORT, validate
-GRANT SELECT ON SEQUENCE public.* TO c2s_migrator;               -- current values for sequences sync
+GRANT SELECT ON SEQUENCE public.* TO c2s_migrator;               -- sequence values for sequences sync
 GRANT CHANGEFEED ON TABLE public.* TO c2s_migrator;              -- CREATE CHANGEFEED
-GRANT SYSTEM EXTERNALIOIMPLICITACCESS TO c2s_migrator;           -- AUTH=implicit only
-GRANT SYSTEM VIEWCLUSTERSETTING TO c2s_migrator;                 -- optional: assess reads kv.rangefeed.enabled
+GRANT SYSTEM EXTERNALIOIMPLICITACCESS TO c2s_migrator;           -- write to gs:// with AUTH=implicit
+GRANT SYSTEM VIEWCLUSTERSETTING TO c2s_migrator;                 -- optional: assess checks rangefeeds
+SET CLUSTER SETTING kv.rangefeed.enabled = true;                 -- once per cluster
 ```
 
-- A CockroachDB admin enables rangefeeds once: `SET CLUSTER SETTING kv.rangefeed.enabled = true;`.
+- Changefeeds need the cluster's licence to cover them.
 - The user can cancel its own changefeeds; `CONTROLJOB` is only needed for someone else's.
-- DSN in the job YAML, with the password from an environment variable or Secret Manager:
-  `postgresql://c2s_migrator:${CRDB_PASSWORD}@HOST:26257/app_db?sslmode=verify-full&sslrootcert=ca.crt`,
-  or `dsn_secret: projects/P/secrets/NAME/versions/latest`.
-- The snapshot and the changefeeds must be created within the source's garbage-collection window
-  (`gc.ttlseconds`); `snapshot` warns when it is short.
+- The garbage-collection window (`gc.ttlseconds`) must be longer than the time between taking the
+  snapshot and creating the changefeeds.
 
-## 4. Network
+**Done when** (as an admin):
+
+```sql
+SHOW GRANTS FOR c2s_migrator;                         -- the grants above
+SHOW CLUSTER SETTING kv.rangefeed.enabled;            -- true
+SHOW ZONE CONFIGURATION FROM DATABASE app_db;         -- note gc.ttlseconds
+```
+
+### A2. CockroachDB nodes: write access to Cloud Storage
+
+*Who: GCP platform team.* `EXPORT` and changefeeds run on **every** CockroachDB node, and each node
+writes its own files to the bucket with its own identity. For nodes on GCE VMs (`AUTH=implicit`),
+on **every node VM**:
+
+1. Its service account has `roles/storage.objectAdmin` on the bucket.
+2. Its access scopes allow writing to Cloud Storage: `cloud-platform` or `devstorage.read_write`.
+   GCE's default scopes give Storage **read-only**, and then `EXPORT` and changefeeds fail even with
+   the right IAM role. Scopes can only be changed while a VM is stopped: change them one node at a
+   time so the cluster stays available:
+   ```bash
+   gcloud compute instances set-service-account NODE --zone Z --service-account NODE_SA --scopes cloud-platform
+   ```
+3. Its subnet has Private Google Access if the node has no external IP.
+
+Nodes outside Google Cloud use `AUTH=specified` instead: a service account key, base64-encoded, in
+`cdc.sink_credentials_b64` (many organisations block keys; agree this early).
+
+**Done when:**
+
+```bash
+for n in NODE1 NODE2 NODE3; do                                   # every node
+  gcloud compute instances describe $n --zone Z --format='value(serviceAccounts[0].email,serviceAccounts[0].scopes)'
+done                                                             # scopes include cloud-platform or devstorage.read_write
+```
+
+and, as the migration user, a test write succeeds:
+`EXPORT INTO CSV 'gs://BUCKET/c2s-check?AUTH=implicit' FROM SELECT 1;` (then delete the file).
+
+### A3. Cloud Storage bucket
+
+*Who: GCP platform team.* One bucket in the Spanner region for the snapshot, change files,
+Dataflow temp files and the dead-letter queue. Each job uses its own folder in it.
+
+**Done when:** `gcloud storage buckets describe gs://BUCKET --format='value(location)'` shows the
+Spanner region.
+
+### A4. Spanner instance and databases
+
+*Who: GCP platform team.* One database per source database, in the **PostgreSQL dialect** — it
+cannot be changed after creation; a GoogleSQL database has to be recreated (while still empty).
+The tool can also create the databases itself (`schema apply --create-database`) if the operator
+has `roles/spanner.databaseAdmin` on the instance.
+
+**Done when**, for each database:
+
+```bash
+gcloud spanner databases describe DB --instance INSTANCE --project PROJECT --format='value(databaseDialect)'   # POSTGRESQL
+```
+
+### A5. Service accounts and IAM
+
+*Who: GCP platform team.*
+
+| Identity | Used by | Roles |
+|---|---|---|
+| **Operator** (the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate`, `notify create` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on the project · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket · for `notify create`: `roles/pubsub.editor` and `storage.buckets.update` on the bucket (or a platform admin runs the commands `notify create --dry-run` prints) |
+| **Dataflow worker service account** | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker` · `roles/spanner.databaseUser` on the target databases (or the DML-only role below) · `roles/storage.objectAdmin` on the bucket · `roles/pubsub.subscriber` on the job's notification subscription · `roles/artifactregistry.reader` if the worker image is used |
+
+Optional DML-only role for the workers (`databaseUser` also allows DDL):
+
+```bash
+gcloud iam roles create c2sSpannerDml --project PROJECT --title "crdb2spanner Spanner DML (no DDL)" \
+  --permissions spanner.databases.beginOrRollbackReadWriteTransaction,spanner.databases.beginReadOnlyTransaction,spanner.databases.read,spanner.databases.select,spanner.databases.write,spanner.databases.get,spanner.sessions.create,spanner.sessions.delete,spanner.sessions.get,spanner.sessions.list,spanner.instances.get
+```
+
+**Done when:** the pre-flight in [B2](#b2-pre-flight) passes and a first Dataflow job starts.
+
+### A6. Network
+
+*Who: network team.*
 
 | From | To | Port | Why |
 |---|---|---|---|
-| CockroachDB nodes | `storage.googleapis.com` | 443 | `EXPORT` snapshot files and changefeed files |
-| Operator machine | CockroachDB SQL endpoint (load balancer or a node) | 26257 | `assess`, `snapshot`, `changefeed create`, `validate`, `sequences sync` |
-| Operator machine | Google APIs (Spanner, Dataflow, Storage, Pub/Sub) | 443 | schema apply, job submission, `validate` |
-| Dataflow workers | Google APIs (Storage, Pub/Sub, Spanner, Artifact Registry) | 443 | through Private Google Access when workers have no external IP |
-| Dataflow workers | Dataflow workers | 12345-12346 | worker-to-worker traffic, needed by every Dataflow job |
+| CockroachDB nodes | `storage.googleapis.com` | 443 | snapshot and change files |
+| Operator machine | CockroachDB SQL endpoint (load balancer or a node) | 26257 | `assess`, `snapshot`, `changefeed`, `validate`, `sequences sync` |
+| Operator machine | Google APIs | 443 | Spanner, Dataflow, Storage, Pub/Sub |
+| Dataflow workers | Google APIs | 443 | through Private Google Access (workers have no external IP) |
+| Dataflow workers | Dataflow workers | 12345-12346 | worker-to-worker traffic, every Dataflow job |
 
-### Dataflow networking
+Dataflow workers run in a subnet you name (`--subnetwork`), in the Spanner region, with Private
+Google Access on. They need Python packages at startup, so provide **one** of:
 
-Dataflow puts workers on the network called `default` unless told otherwise:
+- Cloud NAT on the subnet (workers install from PyPI), or
+- an Artifact Registry Docker repository for the pre-built worker image ([B1](#b1-configure)); no
+  PyPI access needed.
 
-| Project network | Dataflow options | Also needed |
-|---|---|---|
-| No `default` VPC (common in organisation projects) | `--subnetwork regions/<region>/subnetworks/<subnet>` | - |
-| External IPs not allowed (org policy `compute.vmExternalIpAccess`) | `--subnetwork <url> --no_use_public_ips` | Private Google Access on the subnet, and either Cloud NAT (workers install dependencies from PyPI) **or** the [worker image](#worker-image-no-pypi-access) |
-| Shared VPC (the subnet is in a host project) | `--subnetwork https://www.googleapis.com/compute/v1/projects/HOST/regions/R/subnetworks/S` | `roles/compute.networkUser` on the subnet for the Dataflow service agent (`service-<project number>@dataflow-service-producer-prod.iam.gserviceaccount.com`) and the worker service account |
+Shared VPC: use the subnet's full URL, and grant `roles/compute.networkUser` on it to the Dataflow
+service agent (`service-PROJECT_NUMBER@dataflow-service-producer-prod.iam.gserviceaccount.com`) and
+the worker service account.
 
-### Worker image (no PyPI access)
-
-Without external IPs or Cloud NAT, workers can't install packages at startup. Build an image with
-the tool and its dependencies once per tool version, from the operator machine:
+**Done when:**
 
 ```bash
-crdb2spanner worker-image build --project P --region R            # Cloud Build -> Artifact Registry repo "c2s"
-crdb2spanner worker-image build --project P --region R --local-docker   # or with docker on the operator machine
-export C2S_WORKER_IMAGE=<printed image URI>
+nc -vz CRDB_HOST 26257                                            # from the operator machine
+gcloud compute networks subnets describe SUBNET --region REGION --format='value(privateIpGoogleAccess)'   # True
 ```
 
-- The image matches the Python and Apache Beam versions of the installation that builds it
-  (`crdb2spanner version`); submit jobs from that same installation.
-- With `C2S_WORKER_IMAGE` set, every Dataflow job runs on the image; nothing is staged for workers
-  to install.
-- Organisations that restrict Cloud Build's default service account may need `--local-docker`.
+### A7. Operator machine
 
-## 5. Target Spanner databases
+*Who: GCP platform team, then the operator.*
 
-- **PostgreSQL dialect** — it cannot be changed after creation. Check databases created by someone
-  else:
+- Python 3.10+, `git`, the `gcloud` CLI; access scope `cloud-platform` if it uses its VM service account.
+- The CockroachDB cluster's CA certificate (for `sslmode=verify-full`).
+- Install the tool ([options](../README.md#install), including without sudo):
   ```bash
-  gcloud spanner databases describe DB --instance I --project P --format='value(databaseDialect)'
+  pipx install git+https://github.com/sudsk/crdb2spanner
   ```
-  `GOOGLE_STANDARD_SQL` means recreating it with `--database-dialect=POSTGRESQL` (while it is empty).
-- Databases that already exist: run `schema apply --phase tables` **without** `--create-database`.
-- One job YAML per source database: its own `job_id`, `source.database`, `target.database` and
-  bucket paths.
-- Schema promoted from another environment (DDL generated in DEV): use the
-  [data-only path](usage.md#3-data-only-schema-already-installed) (`schema check`, delta, `sequences sync`).
 
-## 6. Install and first run
+**Done when:** `crdb2spanner version` prints the tool, Python and Beam versions.
 
-On the operator machine ([install options](../README.md#install), including without sudo):
+## Part B: Run (operator)
+
+One job YAML per source database. Run every command from the job's folder: state (T0,
+changefeed IDs) and a log per command are kept in `.local/jobs/<job_id>/` under it — keep that folder.
+
+### B1. Configure
 
 ```bash
-pipx install git+https://github.com/sudsk/crdb2spanner      # or a venv; see the README
-crdb2spanner init ~/migrations/<env>                        # starter job.yaml
-cd ~/migrations/<env>                                       # one YAML per source database
+crdb2spanner init ~/migrations/<env>          # writes a commented job.yaml
+cd ~/migrations/<env>
 ```
+
+In `job.yaml`, set `job_id`, `source.database`, `source.dsn` (or `dsn_secret`), `target.database`, and
+the job's folder in the bucket in `snapshot.*`, `cdc.*` and `apply.dlq_path`. Keep `?AUTH=implicit` on
+`snapshot.export_uri` and `cdc.files_sink_uri`. Example DSN:
+`postgresql://c2s_migrator:${CRDB_PASSWORD}@CRDB_HOST:26257/app_db?sslmode=verify-full&sslrootcert=ca.crt`.
 
 Per shell:
 
 ```bash
-export GCP_PROJECT=P REGION=R SPANNER_INSTANCE=I BUCKET=B CRDB_PASSWORD=...
+export GCP_PROJECT=PROJECT REGION=REGION SPANNER_INSTANCE=INSTANCE BUCKET=BUCKET CRDB_PASSWORD=...
 CFG=job.yaml
 DF=(--runner DataflowRunner --project $GCP_PROJECT --region $REGION
     --temp_location gs://$BUCKET/dataflow/tmp --staging_location gs://$BUCKET/dataflow/staging
-    --service_account_email WORKER_SA_EMAIL
+    --service_account_email WORKER_SA
     --subnetwork regions/$REGION/subnetworks/SUBNET --no_use_public_ips)
-export C2S_WORKER_IMAGE=...                                 # if workers have no PyPI access
 ```
 
-Then a full migration:
+Without Cloud NAT, build the worker image once per tool version and use it for every job:
 
 ```bash
-crdb2spanner assess  -c $CFG                                # read-only; check blockers first
-crdb2spanner convert -c $CFG
-crdb2spanner schema apply -c $CFG --phase tables            # + --create-database if it doesn't exist yet
-crdb2spanner notify create -c $CFG                          # once per job: bucket notification -> Pub/Sub
-crdb2spanner snapshot -c $CFG                               # EXPORT AS OF T0 (T0 saved in the job folder)
+crdb2spanner worker-image build --project $GCP_PROJECT --region $REGION    # or --local-docker
+export C2S_WORKER_IMAGE=<printed image URI>
+```
+
+### B2. Pre-flight
+
+```bash
+crdb2spanner version            # Python and Beam must match the worker image, if used
+crdb2spanner assess -c $CFG     # read-only: connects, reads the catalog, writes assessment.md
+```
+
+**Check:** 0 blockers in `assessment.md`. Fix blockers first (remedies are in the report).
+
+### B3. Schema
+
+```bash
+crdb2spanner convert -c $CFG                                  # Spanner DDL + mapping
+crdb2spanner schema apply -c $CFG --phase tables              # add --create-database if the database doesn't exist
+```
+
+Schema already installed from another environment (DDL promoted from DEV)? Use the
+[data-only path](usage.md#3-data-only-schema-already-installed) instead: `schema check`, `--phase delta`, then B4 onwards, plus
+`sequences sync`.
+
+### B4. Initial load
+
+```bash
+crdb2spanner snapshot -c $CFG                                  # EXPORT AS OF T0; T0 is printed and saved
 crdb2spanner load     -c $CFG -- "${DF[@]}" --job_name c2s-<db>-load
 crdb2spanner validate -c $CFG --as-of <T0>
 crdb2spanner schema apply -c $CFG --phase indexes
-crdb2spanner changefeed create -c $CFG                      # cursor = T0
-crdb2spanner replicate -c $CFG --source gcs_notify -- "${DF[@]}" --job_name c2s-<db>-cdc \
-  --enable_streaming_engine --max_num_workers N
-crdb2spanner validate -c $CFG                               # any time while replicating
 ```
 
-Cutover and recovery: [operations.md](operations.md). State and per-command logs are in
-`.local/jobs/<job_id>/` under the folder you run from; keep it.
+**Check:** `validate` shows every table `OK` at T0.
 
-## 7. Troubleshooting
+### B5. Change sync
+
+```bash
+crdb2spanner notify create -c $CFG                             # once per job, before the changefeeds
+crdb2spanner changefeed create -c $CFG                         # cursor = T0: no gap, no overlap
+crdb2spanner replicate -c $CFG --source gcs_notify -- "${DF[@]}" --job_name c2s-<db>-cdc \
+  --enable_streaming_engine --max_num_workers 4
+```
+
+**Check:** `crdb2spanner changefeed list -c $CFG` shows each changefeed's lag; the Dataflow job is
+Running.
+
+### B6. Validate while replicating
+
+```bash
+crdb2spanner validate -c $CFG                                  # any time
+```
+
+**Check:** every table `OK` once the lag is near zero.
+
+### B7. Cutover
+
+Freeze writes, note the freeze timestamp, wait for lag ≈ 0, `validate --as-of <freeze>`,
+`sequences sync`, drain the replicate job, cancel the changefeeds, switch the application, then
+`schema apply --phase post` (foreign keys, CHECK constraints, TTL). Full steps: [operations](operations.md#cutover).
+
+### B8. Clean up
+
+```bash
+crdb2spanner changefeed cancel -c $CFG
+crdb2spanner notify delete -c $CFG --yes                       # topic, subscription, bucket notification
+gcloud storage rm -r gs://$BUCKET/<job>/                       # snapshot and change files, when no longer needed
+```
+
+## Part C: Reference
+
+### Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `ACCESS_TOKEN_SCOPE_INSUFFICIENT` on the operator machine | VM created with default access scopes | Stop the VM, set scope `cloud-platform`, start it |
-| `EXPORT` or changefeed fails writing `gs://` (permission or credentials) | CockroachDB nodes' service account lacks the bucket role, or their VM scopes are read-only for Storage; or the user lacks `EXTERNALIOIMPLICITACCESS` | [§2 nodes writing to Cloud Storage](#cockroachdb-nodes-writing-to-cloud-storage) |
-| `x509` / certificate errors connecting to CockroachDB | DSN without the cluster CA, or wrong host name | `sslmode=verify-full&sslrootcert=ca.crt` with the host name in the certificate |
-| `Network default is not accessible to Dataflow Service account or does not exist` | No `default` VPC | `--subnetwork` ([§4](#dataflow-networking)) |
-| Dataflow workers stuck installing packages, `pip` timeouts in worker logs | No external IP and no Cloud NAT | Cloud NAT, or the [worker image](#worker-image-no-pypi-access) |
-| Dataflow rejects the Python version, or workers fail to start with the image | Submitting Python/Beam differ from the workers' | Submit from the installation that built the image (`crdb2spanner version`), or rebuild it |
-| `notify create` fails with permission denied | Operator can't create Pub/Sub resources or update the bucket | `notify create --dry-run`; a platform admin runs the printed commands |
-| `schema apply` fails on PostgreSQL syntax | The database is GoogleSQL dialect | Recreate it as PostgreSQL ([§5](#5-target-spanner-databases)) |
-| `replicate --source gcs_notify` gets no messages | Notification created after the changefeeds, or a different folder | Notifications only cover new files: replay existing files with a batch `replicate --source files`; check `cdc.files_read_path` matches the notification prefix |
+| `ACCESS_TOKEN_SCOPE_INSUFFICIENT` on the operator machine | VM created with default access scopes | Stop the VM, set scope `cloud-platform`, start it ([A7](#a7-operator-machine)) |
+| `EXPORT` or changefeed fails writing `gs://` | a node's service account lacks the bucket role, its scopes are Storage read-only, or the user lacks `EXTERNALIOIMPLICITACCESS` | [A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage) on **every** node; [A1](#a1-cockroachdb-migration-user-and-cluster-settings) |
+| `x509` / certificate errors connecting to CockroachDB | DSN without the cluster CA, or a host name not in the certificate | `sslmode=verify-full&sslrootcert=ca.crt`, host name as in the certificate |
+| `Network default is not accessible to Dataflow Service account or does not exist` | no `default` VPC | `--subnetwork` ([A6](#a6-network)) |
+| Dataflow workers stuck installing packages, `pip` timeouts in worker logs | no external IP and no Cloud NAT | Cloud NAT, or the worker image ([B1](#b1-configure)) |
+| Dataflow rejects the Python version, or workers fail to start with the image | submitting Python/Beam differ from the workers' | submit from the installation that built the image (`crdb2spanner version`), or rebuild it |
+| `notify create`: permission denied | operator can't create Pub/Sub resources or update the bucket | `notify create --dry-run`; a platform admin runs the printed commands |
+| `schema apply` fails on PostgreSQL syntax | the database is GoogleSQL dialect | recreate it as PostgreSQL ([A4](#a4-spanner-instance-and-databases)) |
+| `replicate --source gcs_notify` gets no messages | notification created after the changefeeds, or for a different folder | notifications only cover new files: replay existing files with a batch `replicate --source files`; check `cdc.files_read_path` matches the notification prefix |
 
-## Notes
+### Notes
 
 - **Ordering and replays.** Change files can be read in any order and more than once: strict mode
-  applies the newest change per row (CockroachDB HLC) and records it in the shadow tables.
-- **Sizing.** Scale Spanner up for the bulk load and down afterwards; set `apply.num_shards` and the
-  Dataflow `--max_num_workers` against the instance size, and measure on a representative database
-  before the real waves.
+  applies the newest change per row (CockroachDB HLC) and records it in shadow tables.
+- **Several nodes, one bucket.** Every node writes its own files with unique names into the same
+  folders; the load and the streaming job read all of them.
+- **Sizing.** Scale Spanner up for the bulk load and down afterwards; set `apply.num_shards` and
+  `--max_num_workers` against the instance size, and measure on a representative database first.
+
+## Appendix: readiness checklist
+
+| Item | Owner | Status | Date / notes |
+|---|---|---|---|
+| A1 CockroachDB user, grants, rangefeeds, licence | | | |
+| A2 Every CockroachDB node can write to the bucket | | | |
+| A3 Bucket in the Spanner region | | | |
+| A4 Spanner databases (PostgreSQL dialect) | | | |
+| A5 Operator and worker service accounts, roles | | | |
+| A6 Network: operator → CockroachDB, Dataflow subnet, NAT or image | | | |
+| A7 Operator machine: tool installed, CA certificate | | | |
+
