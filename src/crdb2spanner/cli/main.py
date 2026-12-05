@@ -32,8 +32,6 @@ seq_app = typer.Typer(no_args_is_help=True, help="Spanner sequences vs migrated 
 app.add_typer(seq_app, name="sequences")
 app.add_typer(dev_app, name="dev")
 app.add_typer(pubsub_app, name="pubsub")
-notify_app = typer.Typer(no_args_is_help=True, help="Bucket notifications for replicate --source gcs_notify")
-app.add_typer(notify_app, name="notify")
 image_app = typer.Typer(no_args_is_help=True, help="Dataflow worker image")
 app.add_typer(image_app, name="worker-image")
 
@@ -175,13 +173,20 @@ def convert(config: Path = ConfigOpt,
 def schema_apply(config: Path = ConfigOpt,
                  phase: str = typer.Option("tables", help="tables | indexes | post | delta | fk_readd "
                                                           "(delta / fk_readd come from `schema check`)"),
-                 create_database: bool = typer.Option(False, help="create the PG-dialect DB if missing")):
+                 create_database: bool = typer.Option(
+                     False, help="optional: create the PostgreSQL-dialect database if missing (normally the "
+                                 "platform team creates it)")):
     """Apply a DDL phase to Spanner."""
-    from ..spanner.admin import apply_ddl, ensure_database, split_ddl
+    from ..spanner.admin import apply_ddl, check_database, ensure_database, split_ddl
 
     cfg, jd, st = _ctx(config)
     if create_database and ensure_database(cfg.target):
         typer.echo(f"created PostgreSQL-dialect database {cfg.target.database}")
+    try:
+        check_database(cfg.target)
+    except RuntimeError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from e
     f = jd / f"ddl_{phase}.sql"
     if not f.exists():
         hint = "schema check" if phase in ("delta", "fk_readd") else "convert"
@@ -542,33 +547,6 @@ def init(directory: Path = typer.Argument(Path("."), help="workspace folder (cre
         raise typer.BadParameter(f"{target} already exists")
     target.write_bytes(files("crdb2spanner.resources").joinpath("job.yaml").read_bytes())
     typer.echo(f"wrote {target}\nnext: fill it in, then  crdb2spanner assess -c {target}")
-
-
-@notify_app.command("create")
-def notify_create(config: Path = ConfigOpt,
-                  dry_run: bool = typer.Option(False, "--dry-run", help="print the gcloud commands only")):
-    """Topic, subscription and bucket notification for cdc.files_read_path -> cdc.notify_subscription."""
-    from ..control import notify
-
-    cfg, _, _ = _ctx(config)
-    try:
-        rc = notify.create(cfg.cdc, dry_run=dry_run, log=typer.echo)
-    except ValueError as e:
-        raise typer.BadParameter(str(e)) from e
-    raise typer.Exit(rc)
-
-
-@notify_app.command("delete")
-def notify_delete(config: Path = ConfigOpt,
-                  yes: bool = typer.Option(False, "--yes", help="actually delete (default: dry run)")):
-    """Remove this job's bucket notification, subscription and topic. Dry run unless --yes."""
-    from ..control import notify
-
-    cfg, _, _ = _ctx(config)
-    try:
-        notify.delete(cfg.cdc, yes=yes, log=typer.echo)
-    except ValueError as e:
-        raise typer.BadParameter(str(e)) from e
 
 
 @image_app.command("build")

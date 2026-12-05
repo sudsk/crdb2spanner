@@ -31,14 +31,13 @@ The tool generates the Spanner schema from the live CockroachDB catalog and appl
 ```bash
 crdb2spanner assess  -c $CFG
 crdb2spanner convert -c $CFG                                   # ddl_tables / ddl_indexes / ddl_post.sql + mapping.json
-crdb2spanner schema apply -c $CFG --phase tables --create-database   # sequences, tables, keys, shadow tables
+crdb2spanner schema apply -c $CFG --phase tables               # sequences, tables, keys, shadow tables
 
 crdb2spanner snapshot -c $CFG                                  # picks T0; EXPORT ... AS OF SYSTEM TIME T0
 crdb2spanner load     -c $CFG -- <dataflow options>           # Parquet -> Spanner
 crdb2spanner validate -c $CFG --as-of <T0>                     # exact compare at T0 (T0 is in snapshot.json)
 crdb2spanner schema apply -c $CFG --phase indexes             # after the load: each index built once
 
-crdb2spanner notify create -c $CFG                             # once per job: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c $CFG                         # one per table, cursor = T0: no gap, no overlap
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>   # streaming; see Operating CDC
 crdb2spanner validate -c $CFG                                  # any time while replicating
@@ -46,6 +45,8 @@ crdb2spanner validate -c $CFG                                  # any time while 
 # cutover (see Cutover), then
 crdb2spanner schema apply -c $CFG --phase post                # foreign keys, CHECK constraints, TTL
 ```
+
+The Spanner database must already exist, in the PostgreSQL dialect; `schema apply` checks both. `--create-database` optionally creates a missing one. `replicate --source gcs_notify` needs a bucket notification for the job's CDC folder ([GCP runbook A8](gcp-runbook.md#a8-cdc-notification-per-job)).
 
 Foreign keys go in last because the load and CDC write tables in parallel, so a child row can arrive before its parent. The generated DDL files are the ones to promote to other environments (entry point 3).
 
@@ -62,7 +63,6 @@ crdb2spanner snapshot -c $CFG
 crdb2spanner load     -c $CFG -- <dataflow options>
 crdb2spanner validate -c $CFG --as-of <T0>
 crdb2spanner sequences sync -c $CFG                  # promoted skip ranges -> this environment's values
-crdb2spanner notify create -c $CFG                             # once per job: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c $CFG
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
 
@@ -87,7 +87,6 @@ For a target that already holds the data as of a known CockroachDB timestamp: lo
 crdb2spanner convert -c $CFG                # mapping.json for this source (applies nothing)
 crdb2spanner schema check -c $CFG           # target schema matches the mapping; shadow tables, FK drops
 crdb2spanner schema apply -c $CFG --phase delta
-crdb2spanner notify create -c $CFG                             # once per job: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c $CFG --cursor <HLC>     # the timestamp the loaded data corresponds to
 crdb2spanner replicate -c $CFG --source gcs_notify -- <dataflow options>
 crdb2spanner validate -c $CFG
@@ -105,7 +104,7 @@ crdb2spanner sequences sync -c $CFG
 ```bash
 crdb2spanner assess   -c $CFG                                     # catalog.json, assessment.md/.json
 crdb2spanner convert  -c $CFG                                     # ddl_tables/indexes/post.sql, mapping.json
-crdb2spanner schema apply -c $CFG --phase tables|indexes|post|delta|fk_readd [--create-database]
+crdb2spanner schema apply -c $CFG --phase tables|indexes|post|delta|fk_readd [--create-database]   # optional: create a missing DB
 crdb2spanner schema check -c $CFG                                 # existing schema vs mapping -> ddl_delta / ddl_fk_readd
 crdb2spanner sequences sync -c $CFG [--dry-run]                   # widen SKIP RANGE to current source values
 crdb2spanner snapshot -c $CFG [--t0 <HLC>]                        # EXPORT AS OF SYSTEM TIME T0 -> Parquet
@@ -119,7 +118,6 @@ crdb2spanner status   -c $CFG
 crdb2spanner pubsub create|delete|list -c $CFG                    # topics/subscriptions for the Pub/Sub sink
 crdb2spanner wave --template <yaml> --databases-file <txt> --steps assess,convert
 crdb2spanner dev init-emulator -c $CFG                            # local Spanner emulator instance + database
-crdb2spanner notify create|delete -c $CFG [--dry-run|--yes]       # bucket notification + Pub/Sub for gcs_notify
 crdb2spanner init [<folder>]                                      # starter job.yaml
 crdb2spanner worker-image build [--local-docker]                  # Dataflow worker image -> Artifact Registry
 crdb2spanner version

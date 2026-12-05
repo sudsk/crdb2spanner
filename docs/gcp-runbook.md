@@ -129,8 +129,9 @@ Spanner region.
 
 *Who: GCP platform team.* One database per source database, in the **PostgreSQL dialect** — it
 cannot be changed after creation; a GoogleSQL database has to be recreated (while still empty).
-The tool can also create the databases itself (`schema apply --create-database`) if the operator
-has `roles/spanner.databaseAdmin` on the instance.
+The tool expects the databases to exist and checks the dialect before applying any schema. Optionally,
+it can create a missing database itself (`schema apply --create-database`) if the operator has
+`roles/spanner.databaseAdmin` on the instance.
 
 **Done when**, for each database:
 
@@ -145,12 +146,11 @@ gcloud spanner databases describe DB --instance INSTANCE --project SPANNER_PROJE
 `BUCKET_PROJECT`), Pub/Sub roles in `PUBSUB_PROJECT`. If the notification topic is not in the bucket's
 project, `BUCKET_PROJECT`'s Cloud Storage service agent
 (`service-<BUCKET_PROJECT number>@gs-project-accounts.iam.gserviceaccount.com`) needs
-`roles/pubsub.publisher` on the topic; `notify create` normally grants it when the operator has
-rights on both.
+`roles/pubsub.publisher` on the topic ([A8](#a8-cdc-notification-per-job)).
 
 | Identity | Used by | Roles |
 |---|---|---|
-| **Operator** (the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate`, `notify create` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket · for `notify create`: `roles/pubsub.editor` and `storage.buckets.update` on the bucket (or a platform admin runs the commands `notify create --dry-run` prints) |
+| **Operator** (the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket |
 | **Dataflow worker service account** | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker` · `roles/spanner.databaseUser` on the target databases (or the DML-only role below) · `roles/storage.objectAdmin` on the bucket · `roles/pubsub.subscriber` on the job's notification subscription · `roles/artifactregistry.reader` if the worker image is used |
 
 Optional DML-only role for the workers (`databaseUser` also allows DDL):
@@ -205,6 +205,28 @@ gcloud compute networks subnets describe SUBNET --region REGION --format='value(
 
 **Done when:** `crdb2spanner version` prints the tool, Python and Beam versions.
 
+### A8. CDC notification per job
+
+*Who: GCP platform team.* The streaming job learns about each new change file from a Cloud Storage
+bucket notification on a Pub/Sub subscription. Create one per job, for the job's CDC folder
+(`cdc.files_read_path`), **before** its changefeeds are created: notifications only cover new files.
+
+```bash
+gcloud pubsub topics create c2s-<job>-cdc --project PUBSUB_PROJECT
+gcloud pubsub subscriptions create c2s-<job>-cdc --topic c2s-<job>-cdc --project PUBSUB_PROJECT \
+  --ack-deadline 120 --message-retention-duration 7d
+gcloud storage buckets notifications create gs://BUCKET --topic projects/PUBSUB_PROJECT/topics/c2s-<job>-cdc \
+  --event-types OBJECT_FINALIZE --object-prefix <job>/cdc/ --payload-format json
+```
+
+`gcloud` also lets the bucket project's Cloud Storage service agent publish to the topic. Grant the
+worker service account `roles/pubsub.subscriber` on the subscription ([A5](#a5-service-accounts-and-iam)),
+and put the subscription in the job YAML as `cdc.notify_subscription`
+(`projects/PUBSUB_PROJECT/subscriptions/c2s-<job>-cdc`).
+
+**Done when:** `gcloud storage buckets notifications list gs://BUCKET` shows the topic with the
+job's `<job>/cdc/` prefix.
+
 ## Part B: Run (operator)
 
 One job YAML per source database. Run every command from the job's folder: state (T0,
@@ -254,8 +276,11 @@ crdb2spanner assess -c $CFG     # read-only: connects, reads the catalog, writes
 
 ```bash
 crdb2spanner convert -c $CFG                                  # Spanner DDL + mapping
-crdb2spanner schema apply -c $CFG --phase tables              # add --create-database if the database doesn't exist
+crdb2spanner schema apply -c $CFG --phase tables              # checks the database exists and is PostgreSQL dialect
 ```
+
+Optional: `--create-database` creates the database if the platform team hasn't (needs
+`roles/spanner.databaseAdmin` on the instance).
 
 Schema already installed from another environment (DDL promoted from DEV)? Use the
 [data-only path](usage.md#3-data-only-schema-already-installed) instead: `schema check`, `--phase delta`, then B4 onwards, plus
@@ -274,8 +299,9 @@ crdb2spanner schema apply -c $CFG --phase indexes
 
 ### B5. Change sync
 
+Needs the job's bucket notification ([A8](#a8-cdc-notification-per-job)) in place first.
+
 ```bash
-crdb2spanner notify create -c $CFG                             # once per job, before the changefeeds
 crdb2spanner changefeed create -c $CFG                         # cursor = T0: no gap, no overlap
 crdb2spanner replicate -c $CFG --source gcs_notify -- "${DF[@]}" --job_name c2s-<db>-cdc \
   --enable_streaming_engine --max_num_workers 4
@@ -302,9 +328,10 @@ Freeze writes, note the freeze timestamp, wait for lag ≈ 0, `validate --as-of 
 
 ```bash
 crdb2spanner changefeed cancel -c $CFG
-crdb2spanner notify delete -c $CFG --yes                       # topic, subscription, bucket notification
 gcloud storage rm -r gs://$BUCKET/<job>/                       # snapshot and change files, when no longer needed
 ```
+
+The platform team removes the job's bucket notification, topic and subscription (A8).
 
 ## Part C: Reference
 
@@ -318,8 +345,7 @@ gcloud storage rm -r gs://$BUCKET/<job>/                       # snapshot and ch
 | `Network default is not accessible to Dataflow Service account or does not exist` | no `default` VPC | `--subnetwork` ([A6](#a6-network)) |
 | Dataflow workers stuck installing packages, `pip` timeouts in worker logs | no external IP and no Cloud NAT | Cloud NAT, or the worker image ([B1](#b1-configure)) |
 | Dataflow rejects the Python version, or workers fail to start with the image | submitting Python/Beam differ from the workers' | submit from the installation that built the image (`crdb2spanner version`), or rebuild it |
-| `notify create`: permission denied | operator can't create Pub/Sub resources or update the bucket | `notify create --dry-run`; a platform admin runs the printed commands |
-| `schema apply` fails on PostgreSQL syntax | the database is GoogleSQL dialect | recreate it as PostgreSQL ([A4](#a4-spanner-instance-and-databases)) |
+| `schema apply`: database does not exist, or is not PostgreSQL dialect | not created yet, or created as GoogleSQL | create it in the PostgreSQL dialect, or recreate it while empty ([A4](#a4-spanner-instance-and-databases)); or use the optional `--create-database` |
 | `replicate --source gcs_notify` gets no messages | notification created after the changefeeds, or for a different folder | notifications only cover new files: replay existing files with a batch `replicate --source files`; check `cdc.files_read_path` matches the notification prefix |
 
 ### Notes
@@ -342,4 +368,5 @@ gcloud storage rm -r gs://$BUCKET/<job>/                       # snapshot and ch
 | A5 Operator and worker service accounts, roles | | | |
 | A6 Network: operator → CockroachDB, Dataflow subnet, NAT or image | | | |
 | A7 Operator machine: tool installed, CA certificate | | | |
+| A8 CDC notification for each job | | | |
 

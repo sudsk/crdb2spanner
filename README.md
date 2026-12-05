@@ -52,7 +52,7 @@ export GCP_PROJECT=... SPANNER_INSTANCE=... BUCKET=...   # used by ${...} in job
 crdb2spanner assess -c job.yaml             # state and logs: ./.local/jobs/<job_id>/
 ```
 
-- **GCP environment** (identities, CockroachDB access, network, target databases; a checklist for the platform team): [GCP runbook](docs/gcp-runbook.md). Each job then needs its CDC notification: `crdb2spanner notify create -c job.yaml` (topic, subscription and bucket notification for its CDC folder).
+- **GCP environment** (identities, CockroachDB access, network, target databases; a checklist for the platform team): [GCP runbook](docs/gcp-runbook.md). This includes the Spanner databases (PostgreSQL dialect) and, per job, a bucket notification for its CDC folder.
 - **Where state goes:** `<work_dir>/<job_id>/` holds the mapping, DDL, `snapshot.json` (T0), `state.json` (changefeed IDs) and `logs/` (one log file per command run). `work_dir` defaults to `./.local/jobs` under the folder you run from; set it in the job YAML, or with `C2S_WORK_DIR`, to keep state elsewhere. Keep this folder: it is how later steps find T0 and the changefeeds.
 - **Dataflow workers** get the tool from the installation that submits the job (a wheel built on the fly), or from a pre-built image: `crdb2spanner worker-image build`, then `export C2S_WORKER_IMAGE=<printed URI>`. The workers' Python and Beam versions must match the installation's, which the image tag records.
 - The repository checkout is only needed to develop the tool or run the test suites ([development](docs/development.md)).
@@ -73,12 +73,11 @@ A full migration in brief:
 ```bash
 crdb2spanner assess  -c job.yaml                                  # findings, blockers, remedies
 crdb2spanner convert -c job.yaml                                  # Spanner DDL + mapping
-crdb2spanner schema apply -c job.yaml --phase tables --create-database
+crdb2spanner schema apply -c job.yaml --phase tables                # into the existing PostgreSQL-dialect database
 crdb2spanner snapshot -c job.yaml                                 # EXPORT AS OF SYSTEM TIME T0 -> Cloud Storage
 crdb2spanner load     -c job.yaml -- <dataflow options>           # Dataflow batch: Parquet -> Spanner
 crdb2spanner validate -c job.yaml --as-of <T0>
 crdb2spanner schema apply -c job.yaml --phase indexes
-crdb2spanner notify create -c job.yaml                            # once: bucket notification -> Pub/Sub
 crdb2spanner changefeed create -c job.yaml                        # cursor = T0
 crdb2spanner replicate -c job.yaml --source gcs_notify -- <dataflow options>   # streaming CDC
 # cutover, then

@@ -44,6 +44,23 @@ def ensure_database(target: TargetConfig) -> bool:
         return False
 
 
+def check_database(target: TargetConfig) -> None:
+    """The target database must exist (normally created by the platform team) and be PostgreSQL dialect."""
+    from google.cloud.spanner_admin_database_v1 import DatabaseDialect
+
+    db = _client(target).instance(target.instance).database(target.database)
+    if not db.exists():
+        raise RuntimeError(
+            f"Spanner database {target.database} does not exist on instance {target.instance} "
+            f"(project {target.project}): create it in the PostgreSQL dialect, or pass --create-database")
+    db.reload()
+    if db.database_dialect != DatabaseDialect.POSTGRESQL:
+        raise RuntimeError(
+            f"Spanner database {target.database} is {getattr(db.database_dialect, 'name', db.database_dialect)}, "
+            "not PostgreSQL dialect; the dialect cannot be changed: recreate the database "
+            "(--database-dialect=POSTGRESQL) while it is empty")
+
+
 def split_ddl(text: str) -> list[str]:
     text = re.sub(r"--[^\n]*", "", text)
     return [s.strip() for s in text.split(";") if s.strip()]

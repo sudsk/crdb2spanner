@@ -42,17 +42,3 @@ def test_work_dir_env_and_command_logs(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert list((tmp_path / "state" / "j1" / "logs").glob("*.log"))
 
-
-def test_notify_plan_and_commands():
-    from crdb2spanner.config import CdcConfig
-    from crdb2spanner.control.notify import create_commands, plan
-
-    cdc = CdcConfig(sink="files", files_read_path="gs://bkt/uat/cdc/",
-                    notify_subscription="projects/p1/subscriptions/c2s-uat-cdc")
-    p = plan(cdc)
-    assert (p.project, p.bucket, p.prefix, p.topic) == ("p1", "bkt", "uat/cdc/", "c2s-uat-cdc")
-    notif = create_commands(p)[2]
-    assert notif[notif.index("--object-prefix") + 1] == "uat/cdc/" and "gs://bkt" in notif
-    import pytest
-    with pytest.raises(ValueError):
-        plan(CdcConfig(sink="files", files_read_path="./local", notify_subscription="x"))

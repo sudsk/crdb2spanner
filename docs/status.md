@@ -43,5 +43,4 @@
 | `sequences sync`: skip ranges from the current source values (cutover, promoted schemas) | `spanner/sequences.py` | Passing (unit tests and `e2e_torture.sh` step 3b) |
 | Cutover gating (watermarks, lag thresholds), metadata DB, dashboards, Terraform | - | Not built |
 | Pre-built Dataflow worker image (workers without PyPI access) | `crdb2spanner worker-image build`, `resources/Dockerfile.worker`, `C2S_WORKER_IMAGE` | Working on GCP (built with local docker, Dataflow jobs ran on it). Now built from the installed tool instead of the checkout: not yet re-run on GCP |\n| Installable command (`pipx install`, `init`, per-command logs, `C2S_WORK_DIR`) | `packaging.py`, `resources/job.yaml` | Unit-tested; installed from a wheel and run outside the checkout. Not yet used for a GCP run |
-| CDC notification setup per job (`notify create` / `notify delete`) | `control/notify.py` (gcloud) | Unit-tested (plan and commands); not yet run on GCP |
 | Flex Templates | `templates/Dockerfile`, `templates/flex_main.py` | Scaffold, not yet exercised |
