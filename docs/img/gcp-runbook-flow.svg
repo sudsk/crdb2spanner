@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1340" height="430" viewBox="0 0 1340 430" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3B4A66"/>
+    </marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3055DA"/>
+    </marker>
+    <style>
+      .box{fill:#fff;stroke:#B7C3D6;stroke-width:1.5}
+      .t{font-size:15px;font-weight:700;fill:#1F2A44}
+      .s{font-size:12.5px;fill:#4A5568}
+      .m{font-family:"Courier New",Courier,monospace;font-size:13px;fill:#1F2A44}
+      .l{font-size:12.5px;fill:#3B4A66;font-weight:600}
+      .ln{stroke:#3B4A66;stroke-width:1.8;fill:none}
+      .lb{stroke:#3055DA;stroke-width:1.8;fill:none}
+      .zone{fill:#F5F8FE;stroke:#9DB0E0;stroke-width:1.2;stroke-dasharray:6 4}
+      .zt{font-size:12px;font-weight:700;fill:#3055DA;letter-spacing:.06em}
+    </style>
+  </defs>
+  <rect width="1340" height="430" fill="#FFFFFF"/>
+
+  <!-- Google Cloud zone -->
+  <rect class="zone" x="415" y="128" width="905" height="290" rx="8"/>
+  <text class="zt" x="430" y="148">GOOGLE CLOUD</text>
+
+  <!-- operator machine -->
+  <rect class="box" x="40" y="24" width="250" height="66" rx="8" style="fill:#F3F4F7"/>
+  <text class="t" x="165" y="52" text-anchor="middle">Operator machine</text>
+  <text class="s" x="165" y="72" text-anchor="middle">crdb2spanner CLI</text>
+  <line class="ln" x1="165" y1="90" x2="165" y2="150" marker-end="url(#a)"/>
+  <text class="l" x="176" y="124">SQL :26257</text>
+
+  <!-- CockroachDB cylinder -->
+  <path d="M40,172 a125,18 0 0,1 250,0 v200 a125,18 0 0,1 -250,0 z" fill="#6B7A99"/>
+  <ellipse cx="165" cy="172" rx="125" ry="18" fill="#8391AE"/>
+  <text x="165" y="250" text-anchor="middle" font-size="18" font-weight="700" fill="#fff">CockroachDB</text>
+  <text x="165" y="272" text-anchor="middle" font-size="13" fill="#fff">cluster nodes</text>
+  <text x="165" y="292" text-anchor="middle" font-size="13" fill="#fff">read-only migration user</text>
+  <text x="165" y="345" text-anchor="middle" font-size="12" font-style="italic" fill="#E6EAF2">the nodes write the files</text>
+
+  <!-- buckets -->
+  <rect class="box" x="440" y="175" width="270" height="62" rx="8"/>
+  <text class="s" x="575" y="198" text-anchor="middle">Cloud Storage</text>
+  <text class="m" x="575" y="220" text-anchor="middle">gs://BUCKET/&lt;job&gt;/snapshot</text>
+  <rect class="box" x="440" y="300" width="270" height="62" rx="8"/>
+  <text class="s" x="575" y="323" text-anchor="middle">Cloud Storage</text>
+  <text class="m" x="575" y="345" text-anchor="middle">gs://BUCKET/&lt;job&gt;/cdc</text>
+
+  <line class="ln" x1="290" y1="206" x2="440" y2="206" marker-end="url(#a)"/>
+  <text class="l" x="350" y="196" text-anchor="middle">EXPORT AS OF T0</text>
+  <line class="ln" x1="290" y1="331" x2="440" y2="331" marker-end="url(#a)"/>
+  <text class="l" x="350" y="321" text-anchor="middle">changefeeds</text>
+
+  <!-- Pub/Sub -->
+  <rect class="box" x="760" y="300" width="140" height="62" rx="8"/>
+  <text class="t" x="830" y="327" text-anchor="middle">Pub/Sub</text>
+  <text class="s" x="830" y="346" text-anchor="middle">subscription</text>
+  <line class="ln" x1="710" y1="331" x2="760" y2="331" marker-end="url(#a)"/>
+  <text class="l" x="735" y="295" text-anchor="middle">notification</text>
+
+  <!-- Dataflow -->
+  <rect class="box" x="950" y="175" width="170" height="62" rx="8"/>
+  <text class="t" x="1035" y="202" text-anchor="middle">Dataflow</text>
+  <text class="s" x="1035" y="221" text-anchor="middle">batch load</text>
+  <rect class="box" x="950" y="300" width="170" height="62" rx="8"/>
+  <text class="t" x="1035" y="327" text-anchor="middle">Dataflow</text>
+  <text class="s" x="1035" y="346" text-anchor="middle">streaming</text>
+  <line class="ln" x1="710" y1="206" x2="950" y2="206" marker-end="url(#a)"/>
+  <line class="ln" x1="900" y1="331" x2="950" y2="331" marker-end="url(#a)"/>
+  <!-- streaming job reads the notified file -->
+  <path class="ln" d="M575,362 V396 H1035 V366" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text class="s" x="805" y="390" text-anchor="middle" font-style="italic">reads each new file</text>
+
+  <!-- Spanner cylinder -->
+  <path d="M1160,172 a70,16 0 0,1 140,0 v200 a70,16 0 0,1 -140,0 z" fill="#3055DA"/>
+  <ellipse cx="1230" cy="172" rx="70" ry="16" fill="#5B7BE6"/>
+  <text x="1230" y="262" text-anchor="middle" font-size="18" font-weight="700" fill="#fff">Spanner</text>
+  <text x="1230" y="284" text-anchor="middle" font-size="12.5" fill="#fff">PostgreSQL dialect</text>
+  <line class="lb" x1="1120" y1="206" x2="1160" y2="206" marker-end="url(#ag)"/>
+  <line class="lb" x1="1120" y1="331" x2="1160" y2="331" marker-end="url(#ag)"/>
+</svg>

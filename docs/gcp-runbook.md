@@ -9,13 +9,7 @@ restricted service account keys). Our own scripted test project is in [test-proj
 crdb2spanner copies each CockroachDB database to a Spanner (PostgreSQL dialect) database: a
 consistent snapshot as of one timestamp (T0), then every change made after T0, until cutover.
 
-```
- operator machine ── crdb2spanner CLI ── SQL :26257 ──► CockroachDB (read-only user)
-                                                           │ the nodes write files
- CockroachDB nodes ──EXPORT AS OF T0──► gs://BUCKET/<job>/snapshot ──Dataflow batch─────► Spanner
-                   ──changefeeds──────► gs://BUCKET/<job>/cdc ──notification──► Pub/Sub    ▲
-                                                    └──────────Dataflow streaming───────────┘
-```
+![crdb2spanner on GCP: CockroachDB nodes write snapshot and change files to Cloud Storage; Dataflow loads and replicates them into Spanner](img/gcp-runbook-flow.svg)
 
 Nothing in Google Cloud connects to CockroachDB except the operator machine. The CockroachDB nodes
 push files to Cloud Storage; Dataflow reads them and writes to Spanner.
