@@ -34,6 +34,8 @@ when they are all in one, use the same project everywhere.
 | `REGION` | the Spanner instance's region; the bucket and Dataflow jobs should be in it too | |
 | `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`) | |
 | `BUCKET` | migration bucket | |
+| `WORKER_SA` | Dataflow worker service account (`--service_account_email`) | |
+| `SUBNET` | Dataflow subnetwork name (`--subnetwork`), in `REGION`; in `DATAFLOW_PROJECT` or the Shared VPC host | |
 | `CRDB_PASSWORD` | the migration user's password (from a secret store; don't write it here) | n/a |
 | `C2S_WORKER_IMAGE` | worker image URI, printed by `crdb2spanner worker-image build` (B1); if workers have no PyPI access | set by the operator in B1 |
 
@@ -56,8 +58,6 @@ when they are all in one, use the same project everywhere.
 | `NODE1`, `NODE2`, ..., `NODE_SA` | CockroachDB node VMs: names, project, zones; `NODE_SA` is their service account ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
 | operator machine | where the tool runs (jumpbox): name, project, zone | |
 | `OPERATOR_SA` | the operator machine's service account, which runs the tool and gets the operator roles ([A5](#a5-service-accounts-and-iam)); or the operator's user account, if they use `gcloud auth application-default login` | |
-| `WORKER_SA` | Dataflow worker service account (`--service_account_email`); exported in B1 | |
-| `SUBNET` | Dataflow subnetwork (`--subnetwork`), exported in B1; in `DATAFLOW_PROJECT` or the Shared VPC host | |
 | worker packages | Cloud NAT on the subnet, or the worker image | |
 | `AR_REPO` | Artifact Registry Docker repository for the worker image, in `DATAFLOW_PROJECT` and `REGION` (if the worker image is used) | |
 
