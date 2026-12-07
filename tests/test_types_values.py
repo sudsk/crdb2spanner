@@ -104,3 +104,19 @@ def test_validation_casts_text_arrays_as_arrays():
 
     assert _text_cast("array:to_text") == "STRING[]" and _text_cast("array:inet") == "STRING[]"
     assert _text_cast("to_text") == "STRING" and _text_cast("geo:4326") == "STRING"
+
+
+def test_json_with_decimal_numbers_from_changefeed_serializes():
+    """CDC/scan JSON is parsed with Decimal floats; the Spanner client must still serialize it."""
+    import json as _json
+    from decimal import Decimal
+
+    from crdb2spanner.schema.values import canonical
+
+    doc = _json.loads('{"num": 1.0000000000000001, "big": 12345678901234567890, "l": [0.5, {"x": 2.25}]}',
+                      parse_float=Decimal)
+    out = get_transform("json")(doc)
+    assert _json.loads(out.serialize()) == {"num": 1.0, "big": 12345678901234567890, "l": [0.5, {"x": 2.25}]}
+    # same canonical form as the same document read as text (EXPORT path / validator)
+    text = get_transform("json")('{"num": 1.0000000000000001, "big": 12345678901234567890, "l": [0.5, {"x": 2.25}]}')
+    assert canonical(out) == canonical(text)

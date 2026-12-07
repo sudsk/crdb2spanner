@@ -113,13 +113,25 @@ def _to_timestamp_naive_utc(v):
     return ts.replace(tzinfo=dt.timezone.utc) if ts.tzinfo is None else ts.astimezone(dt.timezone.utc)
 
 
+def _json_plain(v):
+    """Changefeed JSON is parsed with Decimal floats; the Spanner client can only serialize plain
+    JSON types, so non-integer numbers become floats (as a plain json.loads would give)."""
+    if isinstance(v, Decimal):
+        return float(v)
+    if isinstance(v, dict):
+        return {k: _json_plain(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_json_plain(x) for x in v]
+    return v
+
+
 def _to_json(v):
     if isinstance(v, str):
         try:
             v = json.loads(v)
         except json.JSONDecodeError:
             pass
-    return JsonObject(v)
+    return JsonObject(_json_plain(v))
 
 
 def _to_uuid(v):
