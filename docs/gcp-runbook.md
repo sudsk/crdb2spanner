@@ -35,7 +35,7 @@ when they are all in one, use the same project everywhere.
 | `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`) | |
 | `BUCKET` | migration bucket | |
 | `CRDB_PASSWORD` | the migration user's password (from a secret store; don't write it here) | n/a |
-| `C2S_WORKER_IMAGE` | worker image URI, if workers have no PyPI access | |
+| `C2S_WORKER_IMAGE` | worker image URI, printed by `crdb2spanner worker-image build` (B1); if workers have no PyPI access | set by the operator in B1 |
 
 **Job YAML values**: set once per job in `job.yaml` ([B1](#b1-configure)).
 
@@ -56,9 +56,10 @@ when they are all in one, use the same project everywhere.
 | `NODE1`, `NODE2`, ..., `NODE_SA` | CockroachDB node VMs: names, project, zones; `NODE_SA` is their service account ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
 | operator machine | where the tool runs (jumpbox): name, project, zone | |
 | `OPERATOR_SA` | the operator machine's service account, which runs the tool and gets the operator roles ([A5](#a5-service-accounts-and-iam)); or the operator's user account, if they use `gcloud auth application-default login` | |
-| `WORKER_SA` | Dataflow worker service account (`--service_account_email`) | |
-| `SUBNET` | Dataflow subnetwork (`--subnetwork`); in `DATAFLOW_PROJECT` or the Shared VPC host | |
-| worker packages | Cloud NAT on the subnet, or the Artifact Registry repository for the worker image | |
+| `WORKER_SA` | Dataflow worker service account (`--service_account_email`); exported in B1 | |
+| `SUBNET` | Dataflow subnetwork (`--subnetwork`), exported in B1; in `DATAFLOW_PROJECT` or the Shared VPC host | |
+| worker packages | Cloud NAT on the subnet, or the worker image | |
+| `AR_REPO` | Artifact Registry Docker repository for the worker image, in `DATAFLOW_PROJECT` and `REGION` (if the worker image is used) | |
 
 ## Part A: Prepare (platform team)
 
@@ -159,7 +160,7 @@ project, `BUCKET_PROJECT`'s Cloud Storage service agent
 
 | Identity | Used by | Roles |
 |---|---|---|
-| **Operator** (`OPERATOR_SA`: the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket |
+| **Operator** (`OPERATOR_SA`: the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket · if the worker image is used: `roles/artifactregistry.writer` on `AR_REPO`, plus Docker on the operator machine (`--local-docker`) or `roles/cloudbuild.builds.editor` |
 | **Dataflow worker service account** (`WORKER_SA`) | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker` · `roles/spanner.databaseUser` on the target databases (or the DML-only role below) · `roles/storage.objectAdmin` on the bucket · `roles/pubsub.subscriber` on the job's notification subscription · `roles/artifactregistry.reader` if the worker image is used |
 
 Optional DML-only role for the workers (`databaseUser` also allows DDL):
@@ -207,6 +208,7 @@ gcloud compute networks subnets describe SUBNET --region REGION --format='value(
 
 - Python 3.10+, `git`, the `gcloud` CLI; access scope `cloud-platform` if it uses its VM service account.
 - The CockroachDB cluster's CA certificate (for `sslmode=verify-full`).
+- If the worker image is used: Docker, to build it on this machine (`worker-image build --local-docker`), or Cloud Build permission ([A5](#a5-service-accounts-and-iam)).
 - Install the tool ([options](../README.md#install), including without sudo):
   ```bash
   pipx install git+https://github.com/sudsk/crdb2spanner
@@ -257,15 +259,15 @@ Per shell:
 
 ```bash
 export SPANNER_PROJECT=... SPANNER_INSTANCE=... REGION=... BUCKET=... CRDB_PASSWORD=...
-export DATAFLOW_PROJECT=...                                  # same as SPANNER_PROJECT if one project
+export DATAFLOW_PROJECT=... WORKER_SA=... SUBNET=...         # DATAFLOW_PROJECT = SPANNER_PROJECT if one project
 CFG=job.yaml
 DF=(--runner DataflowRunner --project $DATAFLOW_PROJECT --region $REGION
     --temp_location gs://$BUCKET/dataflow/tmp --staging_location gs://$BUCKET/dataflow/staging
-    --service_account_email WORKER_SA
-    --subnetwork regions/$REGION/subnetworks/SUBNET --no_use_public_ips)
+    --service_account_email $WORKER_SA
+    --subnetwork regions/$REGION/subnetworks/$SUBNET --no_use_public_ips)
 ```
 
-Without Cloud NAT, build the worker image once per tool version and use it for every job:
+Without Cloud NAT, build the worker image once per tool version (into `AR_REPO`) and use it for every job:
 
 ```bash
 crdb2spanner worker-image build --project $DATAFLOW_PROJECT --region $REGION    # or --local-docker
