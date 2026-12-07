@@ -270,7 +270,7 @@ DF=(--runner DataflowRunner --project $DATAFLOW_PROJECT --region $REGION
 Without Cloud NAT, build the worker image once per tool version (into `AR_REPO`) and use it for every job:
 
 ```bash
-crdb2spanner worker-image build --project $DATAFLOW_PROJECT --region $REGION    # or --local-docker
+crdb2spanner worker-image build --project $DATAFLOW_PROJECT --region $REGION --repo AR_REPO   # or --local-docker
 export C2S_WORKER_IMAGE=<printed image URI>
 ```
 
