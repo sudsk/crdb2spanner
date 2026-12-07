@@ -100,6 +100,7 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 - Tables with column families are not supported yet: exclude them from the job (`assess` flags them).
 - Spanner can't index `jsonb`, `numeric`, `real` or array columns. Such indexes are skipped and reported by `convert`.
 - Schema changes on the source during replication aren't propagated automatically. They need a pause-and-apply procedure.
+- The snapshot uses CockroachDB's `EXPORT ... AS OF SYSTEM TIME`, which Cockroach Labs says may be deprecated in future in favour of changefeeds with `initial_scan = 'only'`. A changefeed-based snapshot is planned.
 
 ## Documentation
 

@@ -86,7 +86,8 @@ SET CLUSTER SETTING kv.rangefeed.enabled = true;                 -- once per clu
 - `public.*` covers every object in the schema, sequences included; `GRANT ... ON SEQUENCE public.*` fails
   ("is not a sequence"), so it is not used. The `CHANGEFEED` grant prints a harmless notice for each
   sequence ("some privileges have no effect on sequences").
-- Changefeeds need the cluster's licence to cover them.
+- Changefeeds need the cluster's licence to cover them. A new, unlicensed cluster may run them for a
+  grace period only; don't rely on that for a migration that runs for weeks.
 - The user can cancel its own changefeeds; `CONTROLJOB` is only needed for someone else's.
 - The garbage-collection window (`gc.ttlseconds`) must be longer than the time between taking the
   snapshot and creating the changefeeds.
@@ -94,10 +95,16 @@ SET CLUSTER SETTING kv.rangefeed.enabled = true;                 -- once per clu
 **Done when** (as an admin):
 
 ```sql
-SHOW GRANTS FOR CRDB_USER;                         -- the grants above
+USE SOURCE_DB;
+SHOW GRANTS FOR CRDB_USER;                            -- SELECT and CHANGEFEED per table, USAGE, CONNECT
+SHOW SYSTEM GRANTS FOR CRDB_USER;                     -- EXTERNALIOIMPLICITACCESS, VIEWCLUSTERSETTING
 SHOW CLUSTER SETTING kv.rangefeed.enabled;            -- true
-SHOW ZONE CONFIGURATION FROM DATABASE SOURCE_DB;         -- note gc.ttlseconds
+SHOW ZONE CONFIGURATION FROM DATABASE SOURCE_DB;      -- note gc.ttlseconds
+SHOW CLUSTER SETTING enterprise.license;              -- the licence that covers changefeeds
 ```
+
+`SHOW GRANTS FOR` only lists grants in the current database, hence the `USE` first. As the migration
+user, `SELECT last_value FROM <a sequence>;` confirms sequences are readable.
 
 ### A2. Cloud Storage bucket
 
@@ -113,13 +120,16 @@ Spanner region.
 writes its own files to the bucket ([A2](#a2-cloud-storage-bucket)) with its own identity. For nodes on GCE VMs (`AUTH=implicit`),
 on **every node VM**:
 
-1. Its service account has `roles/storage.objectAdmin` on the bucket.
-2. Its access scopes allow writing to Cloud Storage: `cloud-platform` or `devstorage.read_write`.
+1. Its service account has `roles/storage.objectUser` on the bucket (create, read, list and delete
+   objects; no permission management).
+2. Its access scopes allow writing to Cloud Storage: `devstorage.read_write` (`storage-rw` in `gcloud`)
+   or `cloud-platform`.
    GCE's default scopes give Storage **read-only**, and then `EXPORT` and changefeeds fail even with
    the right IAM role. Scopes can only be changed while a VM is stopped: change them one node at a
    time so the cluster stays available:
    ```bash
-   gcloud compute instances set-service-account NODE1 --zone Z --service-account NODE_SA --scopes cloud-platform
+   gcloud compute instances set-service-account NODE1 --zone Z --service-account NODE_SA \
+     --scopes storage-rw,logging-write,monitoring-write    # keep any other scopes the node needs
    ```
 3. Its subnet has Private Google Access if the node has no external IP.
 
@@ -134,8 +144,10 @@ for n in NODE1 NODE2 NODE3; do                                   # every node
 done                                                             # scopes include cloud-platform or devstorage.read_write
 ```
 
-and, as the migration user, a test write succeeds:
+and, as the migration user, a test write succeeds (it proves the role, the scope and
+`EXTERNALIOIMPLICITACCESS` together):
 `EXPORT INTO CSV 'gs://BUCKET/c2s-check?AUTH=implicit' FROM SELECT 1;` (then delete the file).
+CockroachDB prints a notice that `EXPORT` may be deprecated in future; it is still supported.
 
 ### A4. Spanner instance and databases
 
@@ -225,14 +237,15 @@ bucket notification on a Pub/Sub subscription. Create one per job, for the job's
 (`cdc.files_read_path`), **before** its changefeeds are created: notifications only cover new files.
 
 ```bash
-gcloud pubsub topics create c2s-<job>-cdc --project PUBSUB_PROJECT
-gcloud pubsub subscriptions create c2s-<job>-cdc --topic c2s-<job>-cdc --project PUBSUB_PROJECT \
-  --ack-deadline 120 --message-retention-duration 7d
 gcloud storage buckets notifications create gs://BUCKET --topic projects/PUBSUB_PROJECT/topics/c2s-<job>-cdc \
   --event-types OBJECT_FINALIZE --object-prefix <job>/cdc/ --payload-format json
+gcloud pubsub subscriptions create c2s-<job>-cdc --topic c2s-<job>-cdc --project PUBSUB_PROJECT \
+  --ack-deadline 120 --message-retention-duration 7d
 ```
 
-`gcloud` also lets the bucket project's Cloud Storage service agent publish to the topic. Grant the
+The notification command creates the topic if it doesn't exist and lets the bucket project's Cloud
+Storage service agent publish to it. Create each notification once: a duplicate makes every file
+announced twice (harmless, but wasteful). Grant the
 worker service account `roles/pubsub.subscriber` on the subscription ([A5](#a5-service-accounts-and-iam)),
 and put the subscription in the job YAML as `cdc.notify_subscription`
 (`projects/PUBSUB_PROJECT/subscriptions/c2s-<job>-cdc`).
