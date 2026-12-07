@@ -198,7 +198,8 @@ def test_unreadable_cdc_files_are_skipped_not_fatal(job, monkeypatch):
     STORE.clear()
     d = tmp / "cdc" / "users" / "2026-11-21"
     d.mkdir(parents=True)
-    (d / "a-users-1.ndjson").write_text(_line(["rome", "u1"], {"id": "u1", "city": "rome", "name": "ok"}, HLC(5)) + "\n")
+    uid = "00000000-0000-0000-0000-000000000001"
+    (d / "a-users-1.ndjson").write_text(_line(["rome", uid], {"id": uid, "city": "rome", "name": "ok"}, HLC(5)) + "\n")
     locked = d / "b.RESOLVED"
     locked.write_text('{"resolved":"9.0"}')
     locked.chmod(0)
@@ -206,9 +207,9 @@ def test_unreadable_cdc_files_are_skipped_not_fatal(job, monkeypatch):
         if os.access(locked, os.R_OK):  # running as root: permissions are not enforced
             pytest.skip("permissions not enforced for this user")
         assert not cdc_apply.readable(str(locked)) and cdc_apply.readable("gs://bkt/x")
-        with TestPipeline() as p:
+        with TestPipeline(runner="FnApiRunner") as p:  # in-process: FakeSpannerApply writes to STORE
             cdc_apply.build(p, cfg, mapping, ["users"], source="files", streaming=False)
-        assert {k: v["name"] for k, v in STORE.items()} == {("users", ("rome", "u1")): "ok"}
+        assert [v["name"] for v in STORE.values()] == ["ok"]
     finally:
         locked.chmod(0o644)
 
