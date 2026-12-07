@@ -55,7 +55,7 @@ when they are all in one, use the same project everywhere.
 | Name | What | Value |
 |---|---|---|
 | `BUCKET_PROJECT` | project that owns the migration bucket | |
-| `NODE1`, `NODE2`, ..., `NODE_SA` | CockroachDB node VMs: names, project, zones; `NODE_SA` is their service account ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
+| `NODE1`, `NODE2`, ..., `NODE_SA` | CockroachDB node VMs: names, project, zones; `NODE_SA` is their service account ([A3](#a3-cockroachdb-nodes-write-access-to-cloud-storage)) | |
 | operator machine | where the tool runs (jumpbox): name, project, zone | |
 | `OPERATOR_SA` | the operator machine's service account, which runs the tool and gets the operator roles ([A5](#a5-service-accounts-and-iam)); or the operator's user account, if they use `gcloud auth application-default login` | |
 | worker packages | Cloud NAT on the subnet, or the worker image | |
@@ -97,10 +97,18 @@ SHOW CLUSTER SETTING kv.rangefeed.enabled;            -- true
 SHOW ZONE CONFIGURATION FROM DATABASE SOURCE_DB;         -- note gc.ttlseconds
 ```
 
-### A2. CockroachDB nodes: write access to Cloud Storage
+### A2. Cloud Storage bucket
+
+*Who: GCP platform team.* One bucket in the Spanner region for the snapshot, change files,
+Dataflow temp files and the dead-letter queue. Each job uses its own folder in it.
+
+**Done when:** `gcloud storage buckets describe gs://BUCKET --format='value(location)'` shows the
+Spanner region.
+
+### A3. CockroachDB nodes: write access to Cloud Storage
 
 *Who: GCP platform team.* `EXPORT` and changefeeds run on **every** CockroachDB node, and each node
-writes its own files to the bucket with its own identity. For nodes on GCE VMs (`AUTH=implicit`),
+writes its own files to the bucket ([A2](#a2-cloud-storage-bucket)) with its own identity. For nodes on GCE VMs (`AUTH=implicit`),
 on **every node VM**:
 
 1. Its service account has `roles/storage.objectAdmin` on the bucket.
@@ -126,14 +134,6 @@ done                                                             # scopes includ
 
 and, as the migration user, a test write succeeds:
 `EXPORT INTO CSV 'gs://BUCKET/c2s-check?AUTH=implicit' FROM SELECT 1;` (then delete the file).
-
-### A3. Cloud Storage bucket
-
-*Who: GCP platform team.* One bucket in the Spanner region for the snapshot, change files,
-Dataflow temp files and the dead-letter queue. Each job uses its own folder in it.
-
-**Done when:** `gcloud storage buckets describe gs://BUCKET --format='value(location)'` shows the
-Spanner region.
 
 ### A4. Spanner instance and databases
 
@@ -351,7 +351,7 @@ The platform team removes the job's bucket notification, topic and subscription 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `ACCESS_TOKEN_SCOPE_INSUFFICIENT` on the operator machine | VM created with default access scopes | Stop the VM, set scope `cloud-platform`, start it ([A7](#a7-operator-machine)) |
-| `EXPORT` or changefeed fails writing `gs://` | a node's service account lacks the bucket role, its scopes are Storage read-only, or the user lacks `EXTERNALIOIMPLICITACCESS` | [A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage) on **every** node; [A1](#a1-cockroachdb-migration-user-and-cluster-settings) |
+| `EXPORT` or changefeed fails writing `gs://` | a node's service account lacks the bucket role, its scopes are Storage read-only, or the user lacks `EXTERNALIOIMPLICITACCESS` | [A3](#a3-cockroachdb-nodes-write-access-to-cloud-storage) on **every** node; [A1](#a1-cockroachdb-migration-user-and-cluster-settings) |
 | `x509` / certificate errors connecting to CockroachDB | DSN without the cluster CA, or a host name not in the certificate | `sslmode=verify-full&sslrootcert=CA_CERT`, host name as in the certificate |
 | `Network default is not accessible to Dataflow Service account or does not exist` | no `default` VPC | `--subnetwork` ([A6](#a6-network)) |
 | Dataflow workers stuck installing packages, `pip` timeouts in worker logs | no external IP and no Cloud NAT | Cloud NAT, or the worker image ([B1](#b1-configure)) |
@@ -373,8 +373,8 @@ The platform team removes the job's bucket notification, topic and subscription 
 | Item | Owner | Status | Date / notes |
 |---|---|---|---|
 | A1 CockroachDB user, grants, rangefeeds, licence | | | |
-| A2 Every CockroachDB node can write to the bucket | | | |
-| A3 Bucket in the Spanner region | | | |
+| A2 Bucket in the Spanner region | | | |
+| A3 Every CockroachDB node can write to the bucket | | | |
 | A4 Spanner databases (PostgreSQL dialect) | | | |
 | A5 Operator and worker service accounts, roles | | | |
 | A6 Network: operator → CockroachDB, Dataflow subnet, NAT or image | | | |
