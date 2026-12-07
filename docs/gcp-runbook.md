@@ -55,6 +55,7 @@ when they are all in one, use the same project everywhere.
 | `BUCKET_PROJECT` | project that owns the migration bucket | |
 | `NODE1`, `NODE2`, ..., `NODE_SA` | CockroachDB node VMs: names, project, zones; `NODE_SA` is their service account ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
 | operator machine | where the tool runs (jumpbox): name, project, zone | |
+| `OPERATOR_SA` | the operator machine's service account, which runs the tool and gets the operator roles ([A5](#a5-service-accounts-and-iam)); or the operator's user account, if they use `gcloud auth application-default login` | |
 | `WORKER_SA` | Dataflow worker service account (`--service_account_email`) | |
 | `SUBNET` | Dataflow subnetwork (`--subnetwork`); in `DATAFLOW_PROJECT` or the Shared VPC host | |
 | worker packages | Cloud NAT on the subnet, or the Artifact Registry repository for the worker image | |
@@ -158,8 +159,8 @@ project, `BUCKET_PROJECT`'s Cloud Storage service agent
 
 | Identity | Used by | Roles |
 |---|---|---|
-| **Operator** (the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket |
-| **Dataflow worker service account** | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker` · `roles/spanner.databaseUser` on the target databases (or the DML-only role below) · `roles/storage.objectAdmin` on the bucket · `roles/pubsub.subscriber` on the job's notification subscription · `roles/artifactregistry.reader` if the worker image is used |
+| **Operator** (`OPERATOR_SA`: the operator machine's service account, or a user via `gcloud auth application-default login`) | the CLI: schema, job submission, `validate` | `roles/spanner.databaseAdmin` on the target databases (or instance) · `roles/dataflow.developer` on `DATAFLOW_PROJECT` · `roles/iam.serviceAccountUser` on the worker service account · `roles/storage.objectAdmin` on the bucket |
+| **Dataflow worker service account** (`WORKER_SA`) | the load and replicate jobs; never connects to CockroachDB | `roles/dataflow.worker` · `roles/spanner.databaseUser` on the target databases (or the DML-only role below) · `roles/storage.objectAdmin` on the bucket · `roles/pubsub.subscriber` on the job's notification subscription · `roles/artifactregistry.reader` if the worker image is used |
 
 Optional DML-only role for the workers (`databaseUser` also allows DDL):
 
