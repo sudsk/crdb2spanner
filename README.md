@@ -82,7 +82,7 @@ A full migration in brief:
 crdb2spanner assess  -c job.yaml                                  # findings, blockers, remedies
 crdb2spanner convert -c job.yaml                                  # Spanner DDL + mapping
 crdb2spanner schema apply -c job.yaml --phase tables                # into the existing PostgreSQL-dialect database
-crdb2spanner snapshot -c job.yaml                                 # EXPORT AS OF SYSTEM TIME T0 -> Cloud Storage
+crdb2spanner snapshot -c job.yaml                                 # every table as of T0 -> Cloud Storage
 crdb2spanner load     -c job.yaml -- <dataflow options>           # Dataflow batch: Parquet -> Spanner
 crdb2spanner validate -c job.yaml --as-of <T0>
 crdb2spanner schema apply -c job.yaml --phase indexes
@@ -108,7 +108,7 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 - Tables with column families are not supported yet: exclude them from the job (`assess` flags them).
 - Spanner can't index `jsonb`, `numeric`, `real` or array columns. Such indexes are skipped and reported by `convert`.
 - Schema changes on the source during replication aren't propagated automatically. They need a pause-and-apply procedure.
-- The snapshot uses CockroachDB's `EXPORT ... AS OF SYSTEM TIME`, which Cockroach Labs says may be deprecated in future in favour of changefeeds with `initial_scan = 'only'`. A changefeed-based snapshot is planned.
+- The snapshot uses CockroachDB's `EXPORT ... AS OF SYSTEM TIME` by default, which Cockroach Labs says may be deprecated in future in favour of changefeeds with `initial_scan = 'only'`. That alternative is available as `snapshot.method: changefeed` ([usage](docs/usage.md#snapshot-method)); it is unit-tested but not yet run end to end.
 
 ## Documentation
 

@@ -258,3 +258,34 @@ def test_parse_accepts_table_line_pairs():
                  {"id": "00000000-0000-0000-0000-000000000001", "city": "rome"}, HLC(5))
     out = list(cdc_apply.ParseMessage(None).process(("users", line)))
     assert len(out) == 1 and out[0].table == "users"
+
+
+def test_bulk_load_from_changefeed_scan_files(job, monkeypatch):
+    """snapshot.method changefeed: the scan's JSON files load like CDC files, in bulk mode."""
+    from crdb2spanner.config import SnapshotConfig
+    from crdb2spanner.pipelines import bulk_load
+
+    cfg, mapping, tmp = job
+    cfg.snapshot = SnapshotConfig(method="changefeed", read_path=str(tmp / "snapshot"))
+    seen_modes = []
+
+    class _Sink(FakeSpannerApply):
+        def __init__(self, *a, mode=None, **kw):
+            seen_modes.append(mode)
+
+    monkeypatch.setattr(bulk_load, "SpannerApply", _Sink)
+    STORE.clear()
+    u = lambda i: f"00000000-0000-0000-0000-{i:012d}"  # noqa: E731
+    t0 = HLC(5000)
+    d = tmp / "snapshot" / "users" / "2026-12-07"
+    d.mkdir(parents=True)
+    lines = [_line(["rome", u(i)], {"id": u(i), "city": "rome", "name": f"n{i}"}, t0) for i in range(25)]
+    (d / "202612072200000000000000000-a-users-1.ndjson").write_text("\n".join(lines[:10]) + "\n")
+    (d / "202612072200000000000000000-a-users-2.ndjson").write_text("\n".join(lines[10:] + lines[:3]) + "\n")
+    (tmp / "snapshot" / "users" / "notes.txt").write_text("ignored")
+
+    with TestPipeline(runner="FnApiRunner") as p:
+        bulk_load.build(p, cfg, mapping, cfg.snapshot.read_path, ["users"])
+
+    assert set(seen_modes) == {"bulk"}
+    assert {k: v["name"] for k, v in STORE.items()} == {("users", ("rome", u(i))): f"n{i}" for i in range(25)}

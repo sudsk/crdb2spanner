@@ -33,7 +33,7 @@ crdb2spanner assess  -c $CFG
 crdb2spanner convert -c $CFG                                   # ddl_tables / ddl_indexes / ddl_post.sql + mapping.json
 crdb2spanner schema apply -c $CFG --phase tables               # sequences, tables, keys, shadow tables
 
-crdb2spanner snapshot -c $CFG                                  # picks T0; EXPORT ... AS OF SYSTEM TIME T0
+crdb2spanner snapshot -c $CFG                                  # picks T0; every table as of T0 (see Snapshot method)
 crdb2spanner load     -c $CFG -- <dataflow options>           # Parquet -> Spanner
 crdb2spanner validate -c $CFG --as-of <T0>                     # exact compare at T0 (T0 is in snapshot.json)
 crdb2spanner schema apply -c $CFG --phase indexes             # after the load: each index built once
@@ -107,7 +107,7 @@ crdb2spanner convert  -c $CFG                                     # ddl_tables/i
 crdb2spanner schema apply -c $CFG --phase tables|indexes|post|delta|fk_readd [--create-database]   # optional: create a missing DB
 crdb2spanner schema check -c $CFG                                 # existing schema vs mapping -> ddl_delta / ddl_fk_readd
 crdb2spanner sequences sync -c $CFG [--dry-run]                   # widen SKIP RANGE to current source values
-crdb2spanner snapshot -c $CFG [--t0 <HLC>]                        # EXPORT AS OF SYSTEM TIME T0 -> Parquet
+crdb2spanner snapshot -c $CFG [--t0 <HLC>] [--no-wait] [--timeout S]   # every table as of T0 -> Cloud Storage
 crdb2spanner load     -c $CFG [-t T] [-- <beam/dataflow options>]
 crdb2spanner changefeed create|list|cancel -c $CFG [-t T] [--cursor <HLC>] [--dry-run]
 crdb2spanner replicate -c $CFG [--source files|gcs_notify|pubsub] [--follow] [-t T] [-- <beam/dataflow options>]
@@ -124,3 +124,20 @@ crdb2spanner version
 ```
 
 **Runners.** Anything after `--` goes to Beam. On GCP: `--runner DataflowRunner --project P --region R --temp_location gs://... --service_account_email ...`, plus `--subnetwork` / `--no_use_public_ips` as the network needs ([runbook](gcp-runbook.md)). Workers get the code as a wheel built from the installed tool, or from a pre-built image when `C2S_WORKER_IMAGE` is set. Without `--runner`, local batch runs use Beam's FnApiRunner (`C2S_LOCAL_RUNNER=PrismRunner` overrides), and `replicate --follow` polls for new files every few seconds.
+
+## Snapshot method
+
+`snapshot` writes every table as of one timestamp, T0, to `snapshot.export_uri`; `load` reads it from
+`snapshot.read_path`. Two methods, set with `snapshot.method` in the job YAML:
+
+| | `export` (default) | `changefeed` |
+|---|---|---|
+| How | `EXPORT INTO PARQUET ... AS OF SYSTEM TIME T0`, one table after another | one scan-only changefeed per table: `cursor = T0, initial_scan = 'only'`, all running in parallel |
+| Files | Parquet | JSON, the same format as the CDC files (so values convert exactly as in CDC) |
+| Garbage collection | T0 must stay inside `gc.ttlseconds` until the last table has been exported | the changefeed jobs protect T0 while they run |
+| Waiting | `snapshot` returns when done | `snapshot` waits for every scan to succeed (`--no-wait` to return at once; run `snapshot` again to wait, `--timeout` to give up waiting) |
+| Status | Tested end to end | Unit-tested; end-to-end run pending |
+
+Cockroach Labs says `EXPORT` may be deprecated in future and recommends changefeeds for exporting data.
+The `changefeed` method needs nothing extra: the same `CHANGEFEED` grant, bucket access and licence as CDC.
+`load` refuses to start until every scan has finished.

@@ -269,15 +269,37 @@ def sequences_sync(config: Path = ConfigOpt,
 
 
 @app.command()
-def snapshot(config: Path = ConfigOpt, t0: Optional[str] = typer.Option(None, help="reuse an HLC")):
-    """Pick T0 and EXPORT every mapped table AS OF SYSTEM TIME T0 to Parquet."""
+def snapshot(config: Path = ConfigOpt, t0: Optional[str] = typer.Option(None, help="reuse an HLC"),
+             wait: bool = typer.Option(True, help="changefeed method: wait for the scans to finish"),
+             timeout: Optional[int] = typer.Option(None, help="changefeed method: stop waiting after N seconds")):
+    """Pick T0 and write every mapped table as of T0 (snapshot.method: export or changefeed)."""
     from ..crdb import connect
-    from ..crdb.snapshot import gc_ttl_seconds, take_snapshot
+    from ..crdb.snapshot import SnapshotManifest, gc_ttl_seconds, start_scan, take_snapshot, wait_scan
 
     cfg, jd, st = _ctx(config)
     mapping = _mapping(jd)
     mapping.tables = [t for t in mapping.tables if cfg.selects(t.source)]
+    mpath = jd / "snapshot.json"
     with connect(cfg.source.resolve_dsn()) as conn:
+        if cfg.snapshot.method == "changefeed":
+            man = SnapshotManifest.load(mpath) if mpath.exists() else None
+            if man is not None and man.method == "changefeed" and not man.complete and not t0:
+                typer.echo(f"snapshot already started at T0 = {man.t0}; waiting for its scans")
+            else:
+                man = start_scan(conn, cfg.source.database, cfg.source.schema, mapping,
+                                 cfg.snapshot.export_uri, t0=t0, log=typer.echo)
+                man.save(mpath)
+                st.t0 = man.t0
+                st.save(jd)
+                typer.echo(f"T0 = {man.t0}  (scan changefeeds protect T0 from garbage collection while they run)")
+            if not wait:
+                typer.echo("not waiting: run `snapshot` again to wait for completion before `load`")
+                return
+            wait_scan(conn, man, timeout_s=timeout, log=typer.echo)
+            man.save(mpath)
+            st.advance(jd, "SNAPSHOT_TAKEN", t0=man.t0, method="changefeed")
+            typer.echo(f"snapshot complete, T0 = {man.t0}")
+            return
         for t in mapping.tables:
             ttl = gc_ttl_seconds(conn, cfg.source.database, t.source)
             if ttl is not None and ttl < 3600:
@@ -285,7 +307,7 @@ def snapshot(config: Path = ConfigOpt, t0: Optional[str] = typer.Option(None, he
                             "must complete inside this window", fg="yellow")
         man = take_snapshot(conn, cfg.source.database, cfg.source.schema, mapping,
                             cfg.snapshot.export_uri, t0=t0, log=typer.echo)
-    man.save(jd / "snapshot.json")
+    man.save(mpath)
     st.t0 = man.t0
     st.advance(jd, "SNAPSHOT_TAKEN", t0=man.t0, rows=man.rows)
     typer.echo(f"T0 = {man.t0}  rows = {sum(man.rows.values())}")
@@ -300,6 +322,11 @@ def load(ctx: typer.Context, config: Path = ConfigOpt,
     cfg, jd, st = _ctx(config)
     mapping = _mapping(jd)
     tables = _tables(cfg, mapping, table)
+    man = jd / "snapshot.json"
+    if cfg.snapshot.method == "changefeed" and man.exists():
+        from ..crdb.snapshot import SnapshotManifest
+        if not SnapshotManifest.load(man).complete:
+            raise typer.BadParameter("the snapshot changefeeds have not finished: run `snapshot` to wait for them")
     bulk_load.run(cfg, mapping, cfg.snapshot.read_path, tables, list(ctx.args))
     st.advance(jd, "LOADED", tables=tables)
     typer.echo(f"bulk load finished for {len(tables)} tables")

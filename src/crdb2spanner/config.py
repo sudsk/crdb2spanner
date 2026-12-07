@@ -81,9 +81,11 @@ class CdcConfig:
 
 @dataclass
 class SnapshotConfig:
-    # URI the CockroachDB cluster EXPORTs to, and the path the pipeline reads from
+    # URI the CockroachDB cluster writes the snapshot to, and the path the pipeline reads from
     export_uri: str = "nodelocal://1/snapshot"
     read_path: str = "./.local/extern/snapshot"
+    # export: EXPORT INTO PARQUET ... AS OF T0; changefeed: scan-only changefeeds at cursor T0 (JSON)
+    method: Literal["export", "changefeed"] = "export"
 
 
 @dataclass

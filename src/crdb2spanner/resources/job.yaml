@@ -29,7 +29,8 @@ uuid_native: true                # UUID -> Spanner uuid (false: varchar(36))
 # rename_columns: {"my_table._id": "id_"}
 
 snapshot:
-  # CockroachDB EXPORTs straight to Cloud Storage with its own identity (AUTH=implicit)
+  # CockroachDB writes straight to Cloud Storage with its own identity (AUTH=implicit)
+  # method: changefeed           # scan-only changefeeds at T0 instead of EXPORT (default: export)
   export_uri: gs://${BUCKET}/my-database/snapshot?AUTH=implicit
   read_path: gs://${BUCKET}/my-database/snapshot
 

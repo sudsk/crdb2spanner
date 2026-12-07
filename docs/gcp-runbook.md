@@ -315,13 +315,17 @@ Schema already installed from another environment (DDL promoted from DEV)? Use t
 ### B4. Initial load
 
 ```bash
-crdb2spanner snapshot -c $CFG                                  # EXPORT AS OF T0; T0 is printed and saved
+crdb2spanner snapshot -c $CFG                                  # every table as of T0; T0 is printed and saved
 crdb2spanner load     -c $CFG -- "${DF[@]}" --job_name c2s-<db>-load
 crdb2spanner validate -c $CFG --as-of <T0>
 crdb2spanner schema apply -c $CFG --phase indexes
 ```
 
 **Check:** `validate` shows every table `OK` at T0.
+
+The snapshot uses `EXPORT` unless the job sets `snapshot.method: changefeed` (scan-only changefeeds at
+T0; [usage](usage.md#snapshot-method)). With that method `snapshot` waits until every scan has
+finished, and the scans protect T0 from garbage collection while they run.
 
 ### B5. Change sync
 

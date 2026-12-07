@@ -1,4 +1,8 @@
-"""Bulk load: snapshot Parquet (EXPORT ... AS OF SYSTEM TIME T0) -> Spanner.
+"""Bulk load: the T0 snapshot -> Spanner.
+
+``snapshot.method: export``      Parquet from EXPORT ... AS OF SYSTEM TIME T0
+``snapshot.method: changefeed``  JSON files from scan-only changefeeds at cursor T0 (parsed and
+                                 converted exactly like CDC files)
 
 Run locally (DirectRunner) or on Dataflow:
 
@@ -22,9 +26,19 @@ def build(p: beam.Pipeline, cfg: JobConfig, mapping: MappingSpec, read_path: str
     mapping_json = mapping.to_json()
     dlqs = []
     for table in tables:
-        pattern = f"{read_path.rstrip('/')}/{table}/*.parquet"  # EXPORT writes export<id>-n<node>.<n>.parquet
-        rows = p | f"Read[{table}]" >> beam.io.ReadFromParquet(pattern)
-        ops = rows | f"ToOp[{table}]" >> beam.ParDo(RowToOp(mapping_json, table)).with_outputs(DLQ, main="ops")
+        if cfg.snapshot.method == "changefeed":
+            from .cdc_apply import RESOLVED, ParseMessage, _read_files_table
+            from .common.ops import EventToOp
+
+            lines = _read_files_table(p, read_path, table, follow=False, interval_s=0)
+            parsed = lines | f"Parse[{table}]" >> beam.ParDo(
+                ParseMessage(table)).with_outputs(DLQ, RESOLVED, main="events")
+            dlqs.append(parsed[DLQ])
+            ops = parsed.events | f"ToOp[{table}]" >> beam.ParDo(EventToOp(mapping_json)).with_outputs(DLQ, main="ops")
+        else:
+            pattern = f"{read_path.rstrip('/')}/{table}/*.parquet"  # EXPORT writes export<id>-n<node>.<n>.parquet
+            rows = p | f"Read[{table}]" >> beam.io.ReadFromParquet(pattern)
+            ops = rows | f"ToOp[{table}]" >> beam.ParDo(RowToOp(mapping_json, table)).with_outputs(DLQ, main="ops")
         dlqs.append(ops[DLQ])
         written = (
             ops.ops
