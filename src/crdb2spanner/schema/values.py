@@ -92,8 +92,8 @@ def _parse_ts(v) -> dt.datetime:
     # Python <3.11 cannot parse >6 fractional digits; truncate nanos to micros
     if "." in s:
         head, frac = s.split(".", 1)
-        digits = "".join(ch for ch in frac if ch.isdigit())
-        tail = frac[len(digits):]
+        n = len(frac) - len(frac.lstrip("0123456789"))  # leading digits only, not the offset's
+        digits, tail = frac[:n], frac[n:]
         s = f"{head}.{digits[:6].ljust(6, '0')}{tail}"
     # +00 -> +00:00
     if len(s) >= 3 and s[-3] in "+-" and s[-2:].isdigit():

@@ -1,5 +1,13 @@
 # crdb2spanner
 
+[![tests](https://github.com/sudsk/crdb2spanner/actions/workflows/tests.yml/badge.svg)](https://github.com/sudsk/crdb2spanner/actions/workflows/tests.yml)
+[![python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![status](https://img.shields.io/badge/status-alpha-orange)](docs/status.md)
+[![source](https://img.shields.io/badge/source-CockroachDB%20v24.3-6933FF?logo=cockroachlabs&logoColor=white)](docs/status.md)
+[![target](https://img.shields.io/badge/target-Spanner%20%28PostgreSQL%29-4285F4?logo=googlecloud&logoColor=white)](docs/gcp-runbook.md)
+[![runner](https://img.shields.io/badge/runner-Dataflow%20%2F%20Apache%20Beam-E25A1C?logo=apache&logoColor=white)](docs/usage.md)
+
 **Minimal-downtime migration from CockroachDB to Cloud Spanner (PostgreSQL dialect), built on Python and Dataflow.**
 
 > **Status: v0.1 (alpha).** The full migration, data-only and CDC paths pass end to end against CockroachDB v24.3, on the Spanner emulator and on real GCP (Cloud Storage, Dataflow, Spanner PostgreSQL dialect). Not yet tested at production scale or used in production. Details: [docs/status.md](docs/status.md).
