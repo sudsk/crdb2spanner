@@ -76,14 +76,16 @@ CREATE USER CRDB_USER WITH PASSWORD '...';                    -- or certificate 
 GRANT CONNECT ON DATABASE SOURCE_DB TO CRDB_USER;                -- for each source database:
 USE SOURCE_DB;
 GRANT USAGE ON SCHEMA public TO CRDB_USER;
-GRANT SELECT ON TABLE public.* TO CRDB_USER;                  -- assess, EXPORT, validate
-GRANT SELECT ON SEQUENCE public.* TO CRDB_USER;               -- sequence values for sequences sync
+GRANT SELECT ON TABLE public.* TO CRDB_USER;                  -- assess, EXPORT, validate; also covers sequences (sequences sync)
 GRANT CHANGEFEED ON TABLE public.* TO CRDB_USER;              -- CREATE CHANGEFEED
 GRANT SYSTEM EXTERNALIOIMPLICITACCESS TO CRDB_USER;           -- write to gs:// with AUTH=implicit
 GRANT SYSTEM VIEWCLUSTERSETTING TO CRDB_USER;                 -- optional: assess checks rangefeeds
 SET CLUSTER SETTING kv.rangefeed.enabled = true;                 -- once per cluster
 ```
 
+- `public.*` covers every object in the schema, sequences included; `GRANT ... ON SEQUENCE public.*` fails
+  ("is not a sequence"), so it is not used. The `CHANGEFEED` grant prints a harmless notice for each
+  sequence ("some privileges have no effect on sequences").
 - Changefeeds need the cluster's licence to cover them.
 - The user can cancel its own changefeeds; `CONTROLJOB` is only needed for someone else's.
 - The garbage-collection window (`gc.ttlseconds`) must be longer than the time between taking the
