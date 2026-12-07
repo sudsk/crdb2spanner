@@ -13,6 +13,12 @@ mutations, counting every column written and every secondary-index entry). Commi
 ``max_commit_delay`` (throughput vs latency) and a per-commit timeout; aborted transactions
 are retried by the client. A failing chunk is retried op by op so one bad row goes to the DLQ
 instead of failing its neighbours.
+
+Unique-index violations are usually transient in CDC: a row that takes over a unique value (a
+primary-key change, or a delete then re-insert with the same email) arrives as a delete of the old
+row and an insert of the new one, and the two can land in different shards. If the insert commits
+first, Spanner rejects it until the delete commits. Such ops are retried with backoff for
+``constraint_retry_s`` before they go to the DLQ.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import time
 from collections import defaultdict
 from typing import Iterable
 
@@ -32,6 +39,18 @@ from .envelope import HLC, supersedes
 from .ops import DLQ, Op, dlq_record
 
 SHADOW_COLS = ["c2s_hlc_wall", "c2s_hlc_logical", "c2s_deleted"]
+
+
+def is_constraint_violation(e: BaseException) -> bool:
+    """A unique-index or foreign-key violation: may clear once a related change commits."""
+    try:
+        from google.api_core import exceptions as gexc
+    except ImportError:  # pragma: no cover
+        return False
+    if not isinstance(e, (gexc.AlreadyExists, gexc.FailedPrecondition)):
+        return False
+    msg = str(e).lower()
+    return "unique" in msg or "foreign key" in msg
 
 
 def dedupe(ops: Iterable[Op]) -> list[Op]:
@@ -92,13 +111,17 @@ class SpannerApply(beam.DoFn):
     def __init__(self, project: str, instance: str, database: str, mapping_json: str,
                  mode: str = "strict", emulator_host: str | None = None, *,
                  max_commit_delay_ms: int = 100, commit_timeout_s: int = 60,
-                 max_mutations: int = 60000, transaction_tag: str = "crdb2spanner"):
+                 max_mutations: int = 60000, transaction_tag: str = "crdb2spanner",
+                 constraint_retry_s: float = 120):
         assert mode in ("bulk", "fast", "strict")
         assert 0 <= max_commit_delay_ms <= 500, "Spanner allows a max_commit_delay of 0-500 ms"
         self.project, self.instance_id, self.database_id = project, instance, database
         self.mapping_json, self.mode, self.emulator_host = mapping_json, mode, emulator_host
         self.max_commit_delay_ms, self.commit_timeout_s = max_commit_delay_ms, commit_timeout_s
         self.max_mutations, self.transaction_tag = max_mutations, transaction_tag
+        self.constraint_retry_s = constraint_retry_s
+        self.constraint_waits = Metrics.counter("spanner", "ops_constraint_retried")
+        self.constraint_cleared = Metrics.counter("spanner", "ops_constraint_cleared")
         self.applied = Metrics.counter("spanner", "ops_applied")
         self.skipped = Metrics.counter("spanner", "ops_skipped_stale")
         self.failed = Metrics.counter("spanner", "ops_failed")
@@ -142,15 +165,50 @@ class SpannerApply(beam.DoFn):
             self._write(ops)
             self.applied.inc(len(ops))
         except Exception:  # noqa: BLE001 - isolate the poison op(s)
+            waiting: list[tuple[Op, Exception]] = []
             for op in ops:
                 try:
                     self._write([op])
                     self.applied.inc()
                 except Exception as e:  # noqa: BLE001
-                    self.failed.inc()
-                    yield beam.pvalue.TaggedOutput(DLQ, dlq_record("spanner_write", {
-                        "table": op.target_table, "kind": op.kind, "key": list(op.key),
-                        "row": op.row, "hlc": str(op.hlc) if op.hlc else None}, e))
+                    if self.constraint_retry_s > 0 and is_constraint_violation(e):
+                        waiting.append((op, e))
+                    else:
+                        yield self._dead_letter(op, e)
+            if waiting:
+                yield from self._retry_constraint_violations(waiting)
+
+    def _retry_constraint_violations(self, waiting: list[tuple[Op, Exception]]):
+        """Retry ops rejected by a unique index / foreign key until the related change commits."""
+        self.constraint_waits.inc(len(waiting))
+        deadline = time.monotonic() + self.constraint_retry_s
+        delay = 1.0
+        while waiting:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 30.0)
+            still: list[tuple[Op, Exception]] = []
+            for op, _ in waiting:
+                try:
+                    self._write([op])  # strict mode re-reads the shadow row: a newer change still wins
+                    self.applied.inc()
+                    self.constraint_cleared.inc()
+                except Exception as e:  # noqa: BLE001
+                    if is_constraint_violation(e):
+                        still.append((op, e))
+                    else:
+                        yield self._dead_letter(op, e)
+            waiting = still
+        for op, e in waiting:
+            yield self._dead_letter(op, e)
+
+    def _dead_letter(self, op: Op, e: Exception):
+        self.failed.inc()
+        return beam.pvalue.TaggedOutput(DLQ, dlq_record("spanner_write", {
+            "table": op.target_table, "kind": op.kind, "key": list(op.key),
+            "row": op.row, "hlc": str(op.hlc) if op.hlc else None}, e))
 
     def _write(self, ops: list[Op]) -> None:
         self.commits.inc()

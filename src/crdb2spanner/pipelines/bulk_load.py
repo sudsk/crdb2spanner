@@ -34,7 +34,8 @@ def build(p: beam.Pipeline, cfg: JobConfig, mapping: MappingSpec, read_path: str
                 mode="bulk", emulator_host=cfg.target.emulator_host,
                 max_commit_delay_ms=cfg.apply.max_commit_delay_ms, commit_timeout_s=cfg.apply.commit_timeout_s,
                 max_mutations=cfg.apply.max_mutations_per_commit,
-                transaction_tag=f"c2s-{cfg.job_id}")).with_outputs(DLQ, main="ok")
+                transaction_tag=f"c2s-{cfg.job_id}",
+                constraint_retry_s=0)).with_outputs(DLQ, main="ok")  # a snapshot duplicate is real
         )
         dlqs.append(written[DLQ])
     (dlqs | "FlattenDlq" >> beam.Flatten() | "Dlq" >> WriteDlq(cfg.apply, "bulk", streaming=False))

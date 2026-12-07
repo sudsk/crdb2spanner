@@ -214,6 +214,9 @@ step "6. Duplicate delivery: replay every CDC file again"
 STOP=$(hlc)
 check "duplicates: replicate again" replay
 check "duplicates: validate" validate "$STOP"
+check "no Spanner write errors in the DLQ" \
+  bash -c "! grep -hs '\"stage\": \"spanner_write\"' .local/dlq/torture/*.jsonl | grep -q ."
+show_dlq .local/dlq/torture
 
 step "7. Pause / resume changefeeds"
 crdb -e "PAUSE JOBS (SELECT job_id FROM [SHOW CHANGEFEED JOBS] WHERE description LIKE '%torture/cdc%' AND status = 'running')"

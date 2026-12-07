@@ -250,3 +250,78 @@ def test_dataflow_worker_image_args(monkeypatch):
     assert own[-2:] == ["--sdk_location", "container"]
     assert ship_package([*df, "--sdk_container_image", "img", "--sdk_location", "x"])[-1] == "x"
     assert ship_package(["--runner", "DirectRunner"]) == ["--runner", "DirectRunner"]
+
+
+# --- unique-index violations from out-of-order CDC ---------------------------------
+class _ConflictDb:
+    """Rejects the insert of email x until the old row's delete has been committed."""
+
+    def __init__(self, conflict_writes=2):
+        self.conflict_writes, self.log = conflict_writes, []
+
+    def batch(self, **kw):
+        db = self
+
+        class _B:
+            def __enter__(self):
+                self.ops = []
+                return self
+
+            def __exit__(self, exc_type, *a):
+                if exc_type:
+                    return False
+                if any(o == ("upsert", "customers") for o in self.ops) and db.conflict_writes > 0:
+                    db.conflict_writes -= 1
+                    from google.api_core.exceptions import AlreadyExists
+                    raise AlreadyExists("Unique index violation on index customers_email_key")
+                db.log.extend(self.ops)
+
+            def insert_or_update(self, table, columns, values):
+                self.ops.append(("upsert", table))
+
+            def delete(self, table, keyset):
+                self.ops.append(("delete", table))
+
+        return _B()
+
+
+def _sink(db, retry_s):
+    from google.cloud import spanner
+
+    sink = spanner_sink.SpannerApply("p", "i", "d", "{}", mode="fast", constraint_retry_s=retry_s)
+    sink._spanner, sink.db, sink.index_count, sink._commit_kw = spanner, db, {}, {}
+    return sink
+
+
+def _new_customer():
+    return Op("customers", "customers", "upsert", ("new-id",), {"id": "new-id", "email": "x"}, HLC(5))
+
+
+def test_unique_violation_is_retried_until_it_clears(monkeypatch):
+    monkeypatch.setattr(spanner_sink.time, "sleep", lambda s: None)
+    db = _ConflictDb(conflict_writes=3)  # batch + single op + first retry fail, then the delete has landed
+    out = list(_sink(db, 120).process(("s|1", [_new_customer()])))
+    assert out == [] and db.log == [("upsert", "customers")]
+
+
+def test_unique_violation_goes_to_dlq_after_the_retry_window(monkeypatch):
+    clock = iter(range(0, 10_000, 50))
+    monkeypatch.setattr(spanner_sink.time, "sleep", lambda s: None)
+    monkeypatch.setattr(spanner_sink.time, "monotonic", lambda: next(clock))
+    out = list(_sink(_ConflictDb(conflict_writes=10**6), 120).process(("s|1", [_new_customer()])))
+    assert len(out) == 1 and out[0].tag == "dlq" and "Unique index" in out[0].value
+
+
+def test_other_errors_go_straight_to_the_dlq(monkeypatch):
+    from google.api_core.exceptions import AlreadyExists, InvalidArgument
+
+    monkeypatch.setattr(spanner_sink.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("no wait")))
+    assert spanner_sink.is_constraint_violation(AlreadyExists("Unique index violation on index x"))
+    assert not spanner_sink.is_constraint_violation(InvalidArgument("bad value"))
+
+    class _BadDb(_ConflictDb):
+        def batch(self, **kw):
+            raise InvalidArgument("bad value")
+
+    out = list(_sink(_BadDb(), 120).process(("s|1", [_new_customer()])))
+    assert len(out) == 1 and out[0].tag == "dlq"

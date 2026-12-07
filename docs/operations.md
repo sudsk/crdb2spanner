@@ -16,6 +16,8 @@ Shared by the full migration, data-only and CDC-only paths ([usage](usage.md)).
 - **Lag:** `crdb2spanner changefeed list -c $CFG` shows each changefeed's lag; `validate` shows whether Spanner has caught up.
 - **Pause / resume:** on CockroachDB, `PAUSE JOB <id>` / `RESUME JOB <id>` (IDs from `changefeed list`). Changes made meanwhile are emitted on resume. Stop the Dataflow job with **drain**, not cancel, to finish in-flight work.
 - **Bad messages** go to the dead-letter queue (`apply.dlq_path`); replication carries on.
+- **Unique values changing hands.** When a row takes over a unique value from another (a primary-key change, or a delete and re-insert with the same email), the delete and the insert can reach Spanner in either order. If the insert comes first, Spanner's unique index rejects it until the delete commits, so the tool retries it with backoff for `apply.constraint_retry_s` (default 120 s) before it goes to the DLQ. The `spanner/ops_constraint_retried` and `ops_constraint_cleared` counters in the Dataflow job show how often this happens.
+- **Before cutover, check the DLQ is empty.** Anything in it is missing from Spanner. Once the cause is fixed, replay the change files with a batch `replicate --source files` (safe, see above) and validate again.
 - **Source schema change:** the affected changefeed stops (`schema_change_policy=stop`), the others keep running. Apply the equivalent change on Spanner, then restart that table from where it stopped:
   ```bash
   crdb2spanner changefeed cancel -c $CFG -t <table>

@@ -346,7 +346,8 @@ crdb2spanner validate -c $CFG                                  # any time
 
 ### B7. Cutover
 
-Freeze writes, note the freeze timestamp, wait for lag ≈ 0, `validate --as-of <freeze>`,
+Freeze writes, note the freeze timestamp, wait for lag ≈ 0, check the DLQ is empty
+(`gcloud storage ls -r gs://$BUCKET/<job>/dlq/`), `validate --as-of <freeze>`,
 `sequences sync`, drain the replicate job, cancel the changefeeds, switch the application, then
 `schema apply --phase post` (foreign keys, CHECK constraints, TTL). Full steps: [operations](operations.md#cutover).
 
@@ -378,6 +379,9 @@ The platform team removes the job's bucket notification, topic and subscription 
 
 - **Ordering and replays.** Change files can be read in any order and more than once: strict mode
   applies the newest change per row (CockroachDB HLC) and records it in shadow tables.
+- **Unique indexes during CDC.** When a unique value moves from one row to another, the insert can
+  arrive before the delete; it is retried for `apply.constraint_retry_s` (default 120 s) before the
+  DLQ. Check the DLQ is empty before cutover (B7); replay with a batch `replicate --source files` if not.
 - **Several nodes, one bucket.** Every node writes its own files with unique names into the same
   folders; the load and the streaming job read all of them.
 - **Sizing.** Scale Spanner up for the bulk load and down afterwards; set `apply.num_shards` and

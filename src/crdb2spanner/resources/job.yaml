@@ -49,4 +49,5 @@ apply:
   batch_size: 500
   max_batch_latency_s: 2
   # max_commit_delay_ms: 100     # throughput-optimized writes for the bulk load
+  # constraint_retry_s: 120      # retry unique-index violations (out-of-order CDC) before the DLQ
   dlq_path: gs://${BUCKET}/my-database/dlq
