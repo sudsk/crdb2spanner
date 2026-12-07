@@ -21,29 +21,43 @@ push files to Cloud Storage; Dataflow reads them and writes to Spanner.
 
 ### Environment values
 
-Fill these in once; the commands below use the same names. The resources can sit in different projects; when they are all in one, use the same project for every row.
+Fill these in once. The resources can sit in different projects; when they are all in one, use the
+same project everywhere. Placeholders in the commands below (`SPANNER_PROJECT`, `BUCKET`, ...) refer
+to these values.
 
-| Name in this runbook | What | Value |
-|---|---|---|
-| `SPANNER_PROJECT`, `INSTANCE` | project and Spanner instance (`target.project`, `target.instance`) | |
-| `REGION` | the Spanner instance's region; the bucket and Dataflow jobs should be in it too | |
-| `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`); the worker service account and the subnet belong here, or to the Shared VPC host | |
-| `BUCKET_PROJECT` | project that owns the migration bucket | |
-| `PUBSUB_PROJECT` | project of the notification topic and subscription (`cdc.notify_subscription`) | |
-| CockroachDB VMs project | project and zones of the CockroachDB node VMs | |
-| operator machine project | project and zone of the jumpbox | |
-| target databases | one Spanner database per source database (PostgreSQL dialect) | |
-| source databases | CockroachDB databases to migrate | |
-| `CRDB_HOST` | CockroachDB SQL endpoint (load balancer or node), port 26257 | |
-| CockroachDB node VMs | the VMs running CockroachDB (for [A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
-| `c2s_migrator` | CockroachDB migration user | |
-| `ca.crt` | the cluster's CA certificate | |
-| operator machine | where the tool runs (jumpbox) | |
-| `BUCKET` | migration bucket | |
-| `WORKER_SA` | Dataflow worker service account | |
-| `SUBNET` | Dataflow subnetwork | |
-| worker packages | Cloud NAT, or the Artifact Registry repository for the worker image | |
+**Shell variables**: exported in every shell that runs the tool ([B1](#b1-configure)).
 
+| Variable | Placeholder in this runbook | What | Value |
+|---|---|---|---|
+| `GCP_PROJECT` | `SPANNER_PROJECT` | project of the Spanner instance | |
+| `SPANNER_INSTANCE` | `INSTANCE` | Spanner instance | |
+| `REGION` | `REGION` | the Spanner instance's region; the bucket and Dataflow jobs should be in it too | |
+| `DATAFLOW_PROJECT` | `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`) | |
+| `BUCKET` | `BUCKET` | migration bucket | |
+| `CRDB_PASSWORD` | | the migration user's password (from a secret store; don't write it here) | n/a |
+| `C2S_WORKER_IMAGE` | | worker image URI, if workers have no PyPI access | |
+
+**Job YAML values**: set once per job in `job.yaml` ([B1](#b1-configure)).
+
+| Setting | Placeholder in this runbook | What | Value |
+|---|---|---|---|
+| `source.database` | `app_db` | CockroachDB database to migrate (one job per database) | |
+| `target.database` | `DB` | Spanner database for it (PostgreSQL dialect) | |
+| host in `source.dsn` | `CRDB_HOST` | CockroachDB SQL endpoint (load balancer or node), port 26257 | |
+| user in `source.dsn` | `c2s_migrator` | CockroachDB migration user | |
+| `sslrootcert` in `source.dsn` | `ca.crt` | path to the cluster's CA certificate on the operator machine | |
+| `cdc.notify_subscription` | `PUBSUB_PROJECT` | the job's notification subscription, `projects/PUBSUB_PROJECT/subscriptions/...` ([A8](#a8-cdc-notification-per-job)) | |
+
+**Environment inventory**: for reference; no command reads these directly.
+
+| Item | Placeholder in this runbook | What | Value |
+|---|---|---|---|
+| bucket project | `BUCKET_PROJECT` | project that owns the migration bucket | |
+| CockroachDB node VMs | `NODE1`, `NODE2`, ... | names, project, zones and service account of the node VMs ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
+| operator machine | | where the tool runs (jumpbox): name, project, zone | |
+| Dataflow worker service account | `WORKER_SA` | used in the Dataflow options (`--service_account_email`) | |
+| Dataflow subnetwork | `SUBNET` | used in the Dataflow options (`--subnetwork`); in `DATAFLOW_PROJECT` or the Shared VPC host | |
+| worker packages | | Cloud NAT on the subnet, or the Artifact Registry repository for the worker image | |
 
 ## Part A: Prepare (platform team)
 
