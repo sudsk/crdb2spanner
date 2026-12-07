@@ -21,43 +21,43 @@ push files to Cloud Storage; Dataflow reads them and writes to Spanner.
 
 ### Environment values
 
-Fill these in once. The resources can sit in different projects; when they are all in one, use the
-same project everywhere. Placeholders in the commands below (`SPANNER_PROJECT`, `BUCKET`, ...) refer
-to these values.
+Fill these in once. Each name is used as it is throughout this runbook: in the commands, in the
+`export` line ([B1](#b1-configure)) and in `job.yaml`. The resources can sit in different projects;
+when they are all in one, use the same project everywhere.
 
 **Shell variables**: exported in every shell that runs the tool ([B1](#b1-configure)).
 
-| Variable | Placeholder in this runbook | What | Value |
-|---|---|---|---|
-| `GCP_PROJECT` | `SPANNER_PROJECT` | project of the Spanner instance | |
-| `SPANNER_INSTANCE` | `INSTANCE` | Spanner instance | |
-| `REGION` | `REGION` | the Spanner instance's region; the bucket and Dataflow jobs should be in it too | |
-| `DATAFLOW_PROJECT` | `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`) | |
-| `BUCKET` | `BUCKET` | migration bucket | |
-| `CRDB_PASSWORD` | | the migration user's password (from a secret store; don't write it here) | n/a |
-| `C2S_WORKER_IMAGE` | | worker image URI, if workers have no PyPI access | |
+| Name | What | Value |
+|---|---|---|
+| `SPANNER_PROJECT` | project of the Spanner instance | |
+| `SPANNER_INSTANCE` | Spanner instance | |
+| `REGION` | the Spanner instance's region; the bucket and Dataflow jobs should be in it too | |
+| `DATAFLOW_PROJECT` | project the Dataflow jobs run in (`--project`) | |
+| `BUCKET` | migration bucket | |
+| `CRDB_PASSWORD` | the migration user's password (from a secret store; don't write it here) | n/a |
+| `C2S_WORKER_IMAGE` | worker image URI, if workers have no PyPI access | |
 
 **Job YAML values**: set once per job in `job.yaml` ([B1](#b1-configure)).
 
-| Setting | Placeholder in this runbook | What | Value |
-|---|---|---|---|
-| `source.database` | `app_db` | CockroachDB database to migrate (one job per database) | |
-| `target.database` | `DB` | Spanner database for it (PostgreSQL dialect) | |
-| host in `source.dsn` | `CRDB_HOST` | CockroachDB SQL endpoint (load balancer or node), port 26257 | |
-| user in `source.dsn` | `c2s_migrator` | CockroachDB migration user | |
-| `sslrootcert` in `source.dsn` | `ca.crt` | path to the cluster's CA certificate on the operator machine | |
-| `cdc.notify_subscription` | `PUBSUB_PROJECT` | the job's notification subscription, `projects/PUBSUB_PROJECT/subscriptions/...` ([A8](#a8-cdc-notification-per-job)) | |
+| Name | What (where in `job.yaml`) | Value |
+|---|---|---|
+| `SOURCE_DB` | CockroachDB database to migrate, one job per database (`source.database`, and in `source.dsn`) | |
+| `TARGET_DB` | its Spanner database, PostgreSQL dialect (`target.database`) | |
+| `CRDB_HOST` | CockroachDB SQL endpoint, load balancer or node, port 26257 (host in `source.dsn`) | |
+| `CRDB_USER` | CockroachDB migration user (user in `source.dsn`) | |
+| `CA_CERT` | path to the cluster's CA certificate on the operator machine (`sslrootcert` in `source.dsn`) | |
+| `PUBSUB_PROJECT` | project of the job's notification topic and subscription (`cdc.notify_subscription`, [A8](#a8-cdc-notification-per-job)) | |
 
 **Environment inventory**: for reference; no command reads these directly.
 
-| Item | Placeholder in this runbook | What | Value |
-|---|---|---|---|
-| bucket project | `BUCKET_PROJECT` | project that owns the migration bucket | |
-| CockroachDB node VMs | `NODE1`, `NODE2`, ... | names, project, zones and service account of the node VMs ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
-| operator machine | | where the tool runs (jumpbox): name, project, zone | |
-| Dataflow worker service account | `WORKER_SA` | used in the Dataflow options (`--service_account_email`) | |
-| Dataflow subnetwork | `SUBNET` | used in the Dataflow options (`--subnetwork`); in `DATAFLOW_PROJECT` or the Shared VPC host | |
-| worker packages | | Cloud NAT on the subnet, or the Artifact Registry repository for the worker image | |
+| Name | What | Value |
+|---|---|---|
+| `BUCKET_PROJECT` | project that owns the migration bucket | |
+| `NODE1`, `NODE2`, ..., `NODE_SA` | CockroachDB node VMs: names, project, zones; `NODE_SA` is their service account ([A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage)) | |
+| operator machine | where the tool runs (jumpbox): name, project, zone | |
+| `WORKER_SA` | Dataflow worker service account (`--service_account_email`) | |
+| `SUBNET` | Dataflow subnetwork (`--subnetwork`); in `DATAFLOW_PROJECT` or the Shared VPC host | |
+| worker packages | Cloud NAT on the subnet, or the Artifact Registry repository for the worker image | |
 
 ## Part A: Prepare (platform team)
 
@@ -70,15 +70,15 @@ Each item lists what to set up and how to verify it. Record progress in the
 schema objects there.
 
 ```sql
-CREATE USER c2s_migrator WITH PASSWORD '...';                    -- or certificate auth
-GRANT CONNECT ON DATABASE app_db TO c2s_migrator;                -- for each source database:
-USE app_db;
-GRANT USAGE ON SCHEMA public TO c2s_migrator;
-GRANT SELECT ON TABLE public.* TO c2s_migrator;                  -- assess, EXPORT, validate
-GRANT SELECT ON SEQUENCE public.* TO c2s_migrator;               -- sequence values for sequences sync
-GRANT CHANGEFEED ON TABLE public.* TO c2s_migrator;              -- CREATE CHANGEFEED
-GRANT SYSTEM EXTERNALIOIMPLICITACCESS TO c2s_migrator;           -- write to gs:// with AUTH=implicit
-GRANT SYSTEM VIEWCLUSTERSETTING TO c2s_migrator;                 -- optional: assess checks rangefeeds
+CREATE USER CRDB_USER WITH PASSWORD '...';                    -- or certificate auth
+GRANT CONNECT ON DATABASE SOURCE_DB TO CRDB_USER;                -- for each source database:
+USE SOURCE_DB;
+GRANT USAGE ON SCHEMA public TO CRDB_USER;
+GRANT SELECT ON TABLE public.* TO CRDB_USER;                  -- assess, EXPORT, validate
+GRANT SELECT ON SEQUENCE public.* TO CRDB_USER;               -- sequence values for sequences sync
+GRANT CHANGEFEED ON TABLE public.* TO CRDB_USER;              -- CREATE CHANGEFEED
+GRANT SYSTEM EXTERNALIOIMPLICITACCESS TO CRDB_USER;           -- write to gs:// with AUTH=implicit
+GRANT SYSTEM VIEWCLUSTERSETTING TO CRDB_USER;                 -- optional: assess checks rangefeeds
 SET CLUSTER SETTING kv.rangefeed.enabled = true;                 -- once per cluster
 ```
 
@@ -90,9 +90,9 @@ SET CLUSTER SETTING kv.rangefeed.enabled = true;                 -- once per clu
 **Done when** (as an admin):
 
 ```sql
-SHOW GRANTS FOR c2s_migrator;                         -- the grants above
+SHOW GRANTS FOR CRDB_USER;                         -- the grants above
 SHOW CLUSTER SETTING kv.rangefeed.enabled;            -- true
-SHOW ZONE CONFIGURATION FROM DATABASE app_db;         -- note gc.ttlseconds
+SHOW ZONE CONFIGURATION FROM DATABASE SOURCE_DB;         -- note gc.ttlseconds
 ```
 
 ### A2. CockroachDB nodes: write access to Cloud Storage
@@ -107,7 +107,7 @@ on **every node VM**:
    the right IAM role. Scopes can only be changed while a VM is stopped: change them one node at a
    time so the cluster stays available:
    ```bash
-   gcloud compute instances set-service-account NODE --zone Z --service-account NODE_SA --scopes cloud-platform
+   gcloud compute instances set-service-account NODE1 --zone Z --service-account NODE_SA --scopes cloud-platform
    ```
 3. Its subnet has Private Google Access if the node has no external IP.
 
@@ -144,7 +144,7 @@ it can create a missing database itself (`schema apply --create-database`) if th
 **Done when**, for each database:
 
 ```bash
-gcloud spanner databases describe DB --instance INSTANCE --project SPANNER_PROJECT --format='value(databaseDialect)'   # POSTGRESQL
+gcloud spanner databases describe TARGET_DB --instance SPANNER_INSTANCE --project SPANNER_PROJECT --format='value(databaseDialect)'   # POSTGRESQL
 ```
 
 ### A5. Service accounts and IAM
@@ -250,13 +250,13 @@ cd ~/migrations/<env>
 In `job.yaml`, set `job_id`, `source.database`, `source.dsn` (or `dsn_secret`), `target.project` / `target.instance` / `target.database`, `cdc.notify_subscription` (`projects/PUBSUB_PROJECT/subscriptions/...`), and
 the job's folder in the bucket in `snapshot.*`, `cdc.*` and `apply.dlq_path`. Keep `?AUTH=implicit` on
 `snapshot.export_uri` and `cdc.files_sink_uri`. Example DSN:
-`postgresql://c2s_migrator:${CRDB_PASSWORD}@CRDB_HOST:26257/app_db?sslmode=verify-full&sslrootcert=ca.crt`.
+`postgresql://CRDB_USER:${CRDB_PASSWORD}@CRDB_HOST:26257/SOURCE_DB?sslmode=verify-full&sslrootcert=CA_CERT`.
 
 Per shell:
 
 ```bash
-export GCP_PROJECT=SPANNER_PROJECT REGION=REGION SPANNER_INSTANCE=INSTANCE BUCKET=BUCKET CRDB_PASSWORD=...
-export DATAFLOW_PROJECT=DATAFLOW_PROJECT                     # same as GCP_PROJECT if one project
+export SPANNER_PROJECT=... SPANNER_INSTANCE=... REGION=... BUCKET=... CRDB_PASSWORD=...
+export DATAFLOW_PROJECT=...                                  # same as SPANNER_PROJECT if one project
 CFG=job.yaml
 DF=(--runner DataflowRunner --project $DATAFLOW_PROJECT --region $REGION
     --temp_location gs://$BUCKET/dataflow/tmp --staging_location gs://$BUCKET/dataflow/staging
@@ -349,7 +349,7 @@ The platform team removes the job's bucket notification, topic and subscription 
 |---|---|---|
 | `ACCESS_TOKEN_SCOPE_INSUFFICIENT` on the operator machine | VM created with default access scopes | Stop the VM, set scope `cloud-platform`, start it ([A7](#a7-operator-machine)) |
 | `EXPORT` or changefeed fails writing `gs://` | a node's service account lacks the bucket role, its scopes are Storage read-only, or the user lacks `EXTERNALIOIMPLICITACCESS` | [A2](#a2-cockroachdb-nodes-write-access-to-cloud-storage) on **every** node; [A1](#a1-cockroachdb-migration-user-and-cluster-settings) |
-| `x509` / certificate errors connecting to CockroachDB | DSN without the cluster CA, or a host name not in the certificate | `sslmode=verify-full&sslrootcert=ca.crt`, host name as in the certificate |
+| `x509` / certificate errors connecting to CockroachDB | DSN without the cluster CA, or a host name not in the certificate | `sslmode=verify-full&sslrootcert=CA_CERT`, host name as in the certificate |
 | `Network default is not accessible to Dataflow Service account or does not exist` | no `default` VPC | `--subnetwork` ([A6](#a6-network)) |
 | Dataflow workers stuck installing packages, `pip` timeouts in worker logs | no external IP and no Cloud NAT | Cloud NAT, or the worker image ([B1](#b1-configure)) |
 | Dataflow rejects the Python version, or workers fail to start with the image | submitting Python/Beam differ from the workers' | submit from the installation that built the image (`crdb2spanner version`), or rebuild it |

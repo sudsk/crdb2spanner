@@ -1,7 +1,7 @@
 # crdb2spanner job: one CockroachDB database -> one Cloud Spanner (PostgreSQL dialect) database.
 # ${VAR} and ${VAR:-default} are filled from environment variables.
 #
-#   export GCP_PROJECT=... BUCKET=... SPANNER_INSTANCE=...
+#   export SPANNER_PROJECT=... SPANNER_INSTANCE=... BUCKET=... CRDB_PASSWORD=...
 #   crdb2spanner assess -c job.yaml
 #
 # Artefacts and state (mapping, DDL, T0, changefeed IDs, logs) go to <work_dir>/<job_id>/.
@@ -14,10 +14,10 @@ source:
   # read-only migration user (SELECT, CHANGEFEED, EXTERNALIOIMPLICITACCESS)
   dsn: postgresql://c2s_reader:${CRDB_PASSWORD}@crdb-host:26257/mydb?sslmode=verify-full&sslrootcert=ca.crt
   # or keep the whole DSN in Secret Manager instead:
-  # dsn_secret: projects/${GCP_PROJECT}/secrets/crdb-mydb-dsn/versions/latest
+  # dsn_secret: projects/${SPANNER_PROJECT}/secrets/crdb-mydb-dsn/versions/latest
 
 target:
-  project: ${GCP_PROJECT}
+  project: ${SPANNER_PROJECT}
   instance: ${SPANNER_INSTANCE}
   database: mydb
 
@@ -39,7 +39,7 @@ cdc:
   files_read_path: gs://${BUCKET}/my-database/cdc
   # bucket notifications for my-database/cdc/ -> this subscription (replicate --source gcs_notify);
   # created by the platform team (GCP runbook, A8)
-  notify_subscription: projects/${GCP_PROJECT}/subscriptions/c2s-my-database-cdc
+  notify_subscription: projects/${SPANNER_PROJECT}/subscriptions/c2s-my-database-cdc   # Pub/Sub project if different
   resolved_interval: 10s
   min_checkpoint_frequency: 10s
 

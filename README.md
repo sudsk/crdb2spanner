@@ -48,7 +48,7 @@ mkdir -p ~/.local/bin && ln -sf ~/.crdb2spanner/bin/crdb2spanner ~/.local/bin/cr
 gcloud auth application-default login       # or rely on the VM's service account
 crdb2spanner init ~/migrations/uat          # writes a commented job.yaml to fill in
 cd ~/migrations/uat
-export GCP_PROJECT=... SPANNER_INSTANCE=... BUCKET=...   # used by ${...} in job.yaml
+export SPANNER_PROJECT=... SPANNER_INSTANCE=... BUCKET=...   # used by ${...} in job.yaml
 crdb2spanner assess -c job.yaml             # state and logs: ./.local/jobs/<job_id>/
 ```
 

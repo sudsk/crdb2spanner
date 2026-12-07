@@ -25,7 +25,7 @@ def test_init_writes_a_job_yaml_that_loads(tmp_path, monkeypatch):
     ws = tmp_path / "migrations" / "uat"
     r = CliRunner().invoke(app, ["init", str(ws)])
     assert r.exit_code == 0, r.output
-    for k, v in {"GCP_PROJECT": "p", "SPANNER_INSTANCE": "i", "BUCKET": "b", "CRDB_PASSWORD": "x"}.items():
+    for k, v in {"SPANNER_PROJECT": "p", "SPANNER_INSTANCE": "i", "BUCKET": "b", "CRDB_PASSWORD": "x"}.items():
         monkeypatch.setenv(k, v)
     cfg = load_job_config(ws / "job.yaml")
     assert cfg.target.project == "p" and cfg.cdc.files_read_path == "gs://b/my-database/cdc"
