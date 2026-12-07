@@ -107,8 +107,8 @@ def take_snapshot(conn, database: str, schema: str, mapping: MappingSpec, export
 def scan_statement(database: str, schema: str, table: str, uri: str, t0: str) -> str:
     """Scan-only changefeed: every row as of T0, then the job ends (status succeeded)."""
     return (f"CREATE CHANGEFEED FOR TABLE {_q(database)}.{_q(schema)}.{_q(table)} INTO '{uri}' "
-            f"WITH cursor = '{t0}', initial_scan = 'only', format = 'json', updated, "
-            f"on_error = 'fail'")
+            f"WITH cursor = '{t0}', initial_scan = 'only', format = 'json', on_error = 'fail'")
+    # no `updated`: CockroachDB rejects it with initial_scan = 'only'; every row is as of T0 anyway
 
 
 def start_scan(conn, database: str, schema: str, mapping: MappingSpec, sink_uri: str,

@@ -276,10 +276,11 @@ def test_bulk_load_from_changefeed_scan_files(job, monkeypatch):
     monkeypatch.setattr(bulk_load, "SpannerApply", _Sink)
     STORE.clear()
     u = lambda i: f"00000000-0000-0000-0000-{i:012d}"  # noqa: E731
-    t0 = HLC(5000)
     d = tmp / "snapshot" / "users" / "2026-12-07"
     d.mkdir(parents=True)
-    lines = [_line(["rome", u(i)], {"id": u(i), "city": "rome", "name": f"n{i}"}, t0) for i in range(25)]
+    # scan rows have no "updated" (CockroachDB refuses it with initial_scan = 'only')
+    lines = [json.dumps({"after": {"id": u(i), "city": "rome", "name": f"n{i}"}, "key": ["rome", u(i)]})
+             for i in range(25)]
     (d / "202612072200000000000000000-a-users-1.ndjson").write_text("\n".join(lines[:10]) + "\n")
     (d / "202612072200000000000000000-a-users-2.ndjson").write_text("\n".join(lines[10:] + lines[:3]) + "\n")
     (tmp / "snapshot" / "users" / "notes.txt").write_text("ignored")

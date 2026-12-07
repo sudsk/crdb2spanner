@@ -48,9 +48,10 @@ def test_scan_statement_scans_as_of_t0_and_ends():
 
     sql = scan_statement("db", "public", "Order", "gs://b/j/snapshot/Order?AUTH=implicit", "5.0000000000")
     assert sql.startswith('CREATE CHANGEFEED FOR TABLE "db"."public"."Order" INTO \'gs://b/j/snapshot/Order?AUTH=implicit\'')
-    for opt in ("cursor = '5.0000000000'", "initial_scan = 'only'", "format = 'json'", "updated"):
+    for opt in ("cursor = '5.0000000000'", "initial_scan = 'only'", "format = 'json'"):
         assert opt in sql
-    assert "resolved" not in sql
+    for refused in ("updated", "resolved", "mvcc_timestamp"):  # CockroachDB rejects these with initial_scan = 'only'
+        assert refused not in sql
 
 
 class _Cur:

@@ -32,7 +32,7 @@ def build(p: beam.Pipeline, cfg: JobConfig, mapping: MappingSpec, read_path: str
 
             lines = _read_files_table(p, read_path, table, follow=False, interval_s=0)
             parsed = lines | f"Parse[{table}]" >> beam.ParDo(
-                ParseMessage(table)).with_outputs(DLQ, RESOLVED, main="events")
+                ParseMessage(table, default_ts="0")).with_outputs(DLQ, RESOLVED, main="events")
             dlqs.append(parsed[DLQ])
             ops = parsed.events | f"ToOp[{table}]" >> beam.ParDo(EventToOp(mapping_json)).with_outputs(DLQ, main="ops")
         else:

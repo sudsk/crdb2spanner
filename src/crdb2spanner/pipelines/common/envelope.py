@@ -85,7 +85,8 @@ def table_from_topic(topic: str, topic_prefix: str = "") -> str:
     return t.split(".")[-1]
 
 
-def parse_message(data: bytes | str, table: str | None = None, topic_prefix: str = ""):
+def parse_message(data: bytes | str, table: str | None = None, topic_prefix: str = "",
+                  default_ts: str | None = None):
     """Parse one changefeed message -> ChangeEvent | ResolvedEvent.
 
     ``table`` is required when the message itself does not carry a topic (files sink).
@@ -125,6 +126,8 @@ def parse_message(data: bytes | str, table: str | None = None, topic_prefix: str
         source = _ci(body, "source") or {}
         if isinstance(source, dict):
             ts = _ci(source, "ts_hlc")
+    if ts is None:
+        ts = default_ts  # snapshot scan rows carry no timestamp: they are all as of T0
     if ts is None:
         raise EnvelopeError("message has no updated/mvcc_timestamp (create changefeed WITH updated)")
 

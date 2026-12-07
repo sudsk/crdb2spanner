@@ -38,8 +38,8 @@ RESOLVED = "resolved"
 class ParseMessage(beam.DoFn):
     """``table=None``: elements are (table, line) pairs (gcs_notify source)."""
 
-    def __init__(self, table: str | None, topic_prefix: str = ""):
-        self.table, self.topic_prefix = table, topic_prefix
+    def __init__(self, table: str | None, topic_prefix: str = "", default_ts: str | None = None):
+        self.table, self.topic_prefix, self.default_ts = table, topic_prefix, default_ts
         self.bad = Metrics.counter("cdc", "parse_errors")
 
     def process(self, data):
@@ -47,7 +47,7 @@ class ParseMessage(beam.DoFn):
         if table is None:
             table, data = data
         try:
-            ev = parse_message(data, table=table, topic_prefix=self.topic_prefix)
+            ev = parse_message(data, table=table, topic_prefix=self.topic_prefix, default_ts=self.default_ts)
         except EnvelopeError as e:
             self.bad.inc()
             yield beam.pvalue.TaggedOutput(DLQ, dlq_record(
