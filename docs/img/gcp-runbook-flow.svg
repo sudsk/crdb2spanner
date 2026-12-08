@@ -42,9 +42,11 @@
   <text class="m" x="575" y="345" text-anchor="middle">gs://BUCKET/&lt;job&gt;/cdc</text>
 
   <line class="ln" x1="290" y1="206" x2="440" y2="206" marker-end="url(#a)"/>
-  <text class="l" x="350" y="196" text-anchor="middle">EXPORT AS OF T0</text>
+  <text class="l" x="362" y="196" text-anchor="middle">changefeed scan</text>
+  <text class="s" x="362" y="224" text-anchor="middle">as of T0</text>
   <line class="ln" x1="290" y1="331" x2="440" y2="331" marker-end="url(#a)"/>
-  <text class="l" x="350" y="321" text-anchor="middle">changefeeds</text>
+  <text class="l" x="362" y="321" text-anchor="middle">changefeeds</text>
+  <text class="s" x="362" y="349" text-anchor="middle">after T0</text>
 
   <!-- Pub/Sub -->
   <rect class="box" x="760" y="300" width="140" height="62" rx="8"/>
