@@ -119,7 +119,7 @@ class SpannerApply(beam.DoFn):
                  mode: str = "strict", emulator_host: str | None = None, *,
                  max_commit_delay_ms: int = 100, commit_timeout_s: int = 60,
                  max_mutations: int = 60000, transaction_tag: str = "crdb2spanner",
-                 constraint_retry_s: float = 120, defer_constraint: bool = False):
+                 constraint_retry_s: float = 600, defer_constraint: bool = False):
         assert mode in ("bulk", "fast", "strict")
         assert 0 <= max_commit_delay_ms <= 500, "Spanner allows a max_commit_delay of 0-500 ms"
         self.project, self.instance_id, self.database_id = project, instance, database

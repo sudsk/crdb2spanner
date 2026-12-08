@@ -98,7 +98,7 @@ class ApplyConfig:
     max_commit_delay_ms: int = 100       # Spanner commit delay, 0-500 ms: throughput vs latency
     commit_timeout_s: int = 60           # per commit attempt; aborted txns are retried until this
     max_mutations_per_commit: int = 60000  # Spanner limit is 80,000 incl. index entries
-    constraint_retry_s: int = 120        # retry unique-index violations (CDC reordering) before the DLQ
+    constraint_retry_s: int = 600        # retry unique-index violations (CDC reordering) before the DLQ
     dlq_path: str = "./.local/dlq"
     dlq_topic: str | None = None
 

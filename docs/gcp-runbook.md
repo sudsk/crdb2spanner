@@ -384,7 +384,7 @@ The platform team removes the job's bucket notification, topic and subscription 
 - **Ordering and replays.** Change files can be read in any order and more than once: strict mode
   applies the newest change per row (CockroachDB HLC) and records it in shadow tables.
 - **Unique indexes during CDC.** When a unique value moves from one row to another, the insert can
-  arrive before the delete; it is retried for `apply.constraint_retry_s` (default 120 s) before the
+  arrive before the delete; it is retried for `apply.constraint_retry_s` (default 600 s) before the
   DLQ. Check the DLQ is empty before cutover (B7); replay with a batch `replicate --source files` if not.
 - **Several nodes, one bucket.** Every node writes its own files with unique names into the same
   folders; the load and the streaming job read all of them.
