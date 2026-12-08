@@ -1,0 +1,36 @@
+# Performance test job: perf.items (scripts/perf_seed.sh) -> Spanner database perf.
+# Copy to ~/migrations/perf/job.yaml and set the source DSN like your other jobs (sslrootcert path).
+#   export SPANNER_PROJECT=... SPANNER_INSTANCE=... BUCKET=... CRDB_PASSWORD=... CRDB_HOST=...
+job_id: perf
+work_dir: ./.local/jobs
+
+source:
+  database: perf
+  schema: public
+  dsn: postgresql://c2s_migrator:${CRDB_PASSWORD}@${CRDB_HOST}:26257/perf?sslmode=verify-full&sslrootcert=${CA_CERT}
+
+target:
+  project: ${SPANNER_PROJECT}
+  instance: ${SPANNER_INSTANCE}
+  database: perf
+
+uuid_native: true
+
+snapshot:
+  export_uri: gs://${BUCKET}/perf/snapshot?AUTH=implicit
+  read_path: gs://${BUCKET}/perf/snapshot
+
+cdc:
+  sink: files
+  files_sink_uri: gs://${BUCKET}/perf/cdc?AUTH=implicit
+  files_read_path: gs://${BUCKET}/perf/cdc
+  notify_subscription: projects/${SPANNER_PROJECT}/subscriptions/c2s-perf-cdc
+  resolved_interval: 10s
+  min_checkpoint_frequency: 10s
+
+apply:
+  mode: strict
+  num_shards: 64
+  batch_size: 500
+  max_batch_latency_s: 2
+  dlq_path: gs://${BUCKET}/perf/dlq
