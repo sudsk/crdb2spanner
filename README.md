@@ -120,6 +120,7 @@ crdb2spanner schema apply -c job.yaml --phase post                # foreign keys
 | [Type mapping](docs/type-mapping.md) | CockroachDB → Spanner types and value conversions |
 | [GCP runbook](docs/gcp-runbook.md) | Running in an organisation's environment: platform-team checklist, identities, CockroachDB access, network, worker image, first run, troubleshooting |
 | [Test project on GCP](docs/test-project.md) | Our scripted end-to-end test on a throwaway project (`gcp_setup.sh`, `e2e_gcp.sh`) |
+| [Performance test](docs/perf-test.md) | Bulk load and CDC throughput on GCP: scripts, steps, results |
 | [Architecture](ARCHITECTURE.md) | Design: T0, changefeeds, strict mode, pipelines |
 | [Status](docs/status.md) | Test status and implementation status |
 | [Development and self-test](docs/development.md) | Local demo, test suites, repository layout |
