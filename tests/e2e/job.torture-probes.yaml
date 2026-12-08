@@ -16,6 +16,7 @@ target:
 tables: [wide_families, places]
 
 snapshot:
+  method: export            # keep the EXPORT path covered (main job uses the default, changefeed)
   export_uri: nodelocal://1/torture-probes/snapshot
   read_path: ./.local/extern/torture-probes/snapshot
 

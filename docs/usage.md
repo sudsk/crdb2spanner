@@ -130,14 +130,16 @@ crdb2spanner version
 `snapshot` writes every table as of one timestamp, T0, to `snapshot.export_uri`; `load` reads it from
 `snapshot.read_path`. Two methods, set with `snapshot.method` in the job YAML:
 
-| | `export` (default) | `changefeed` |
+| | `changefeed` (default) | `export` |
 |---|---|---|
-| How | `EXPORT INTO PARQUET ... AS OF SYSTEM TIME T0`, one table after another | one scan-only changefeed per table: `cursor = T0, initial_scan = 'only'`, all running in parallel |
-| Files | Parquet | JSON, the same format as the CDC files (so values convert exactly as in CDC) |
-| Garbage collection | T0 must stay inside `gc.ttlseconds` until the last table has been exported | the changefeed jobs protect T0 while they run |
-| Waiting | `snapshot` returns when done | `snapshot` waits for every scan to succeed (`--no-wait` to return at once; run `snapshot` again to wait, `--timeout` to give up waiting) |
-| Status | Tested end to end | Unit-tested; end-to-end run pending |
+| How | one scan-only changefeed per table: `cursor = T0, initial_scan = 'only'`, all running in parallel | `EXPORT INTO PARQUET ... AS OF SYSTEM TIME T0`, one table after another |
+| Files | JSON, the same format as the CDC files (so values convert exactly as in CDC) | Parquet |
+| Garbage collection | the changefeed jobs protect T0 while they run | T0 must stay inside `gc.ttlseconds` until the last table has been exported |
+| Waiting | `snapshot` waits for every scan to succeed (`--no-wait` to return at once; run `snapshot` again to wait, `--timeout` to give up waiting) | `snapshot` returns when done |
+| Column families | not supported (CockroachDB needs `split_column_families`) | supported |
+| Status | Tested end to end on GCP; not yet at large volume | Tested end to end in every run so far |
 
-Cockroach Labs says `EXPORT` may be deprecated in future and recommends changefeeds for exporting data.
-The `changefeed` method needs nothing extra: the same `CHANGEFEED` grant, bucket access and licence as CDC.
-`load` refuses to start until every scan has finished.
+Cockroach Labs says `EXPORT` may be deprecated in future and recommends changefeeds for exporting data,
+so `changefeed` is the default. It needs nothing extra: the same `CHANGEFEED` grant, bucket access and
+licence as CDC. `load` refuses to start until every scan has finished. Set `snapshot.method: export`
+for tables with several column families.

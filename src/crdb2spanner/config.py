@@ -84,8 +84,9 @@ class SnapshotConfig:
     # URI the CockroachDB cluster writes the snapshot to, and the path the pipeline reads from
     export_uri: str = "nodelocal://1/snapshot"
     read_path: str = "./.local/extern/snapshot"
-    # export: EXPORT INTO PARQUET ... AS OF T0; changefeed: scan-only changefeeds at cursor T0 (JSON)
-    method: Literal["export", "changefeed"] = "export"
+    # changefeed: scan-only changefeeds at cursor T0 (JSON; Cockroach Labs' recommended way)
+    # export: EXPORT INTO PARQUET ... AS OF T0 (may be deprecated; still needed for column families)
+    method: Literal["export", "changefeed"] = "changefeed"
 
 
 @dataclass

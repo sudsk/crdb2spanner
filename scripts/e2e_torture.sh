@@ -144,7 +144,7 @@ check "convert: index covered by unique skipped" bash -c "! grep -q customers_em
 check "convert: FK to a unique non-key column" grep -q 'REFERENCES customers (email)' $D/ddl_post.sql
 must c2s schema apply -c "$CFG" --phase tables
 
-step "3. Snapshot (EXPORT AS OF T0) + bulk load"
+step "3. Snapshot (scan-only changefeeds at T0) + bulk load"
 must c2s snapshot -c "$CFG"
 share_extern
 show_files .local/extern/torture/snapshot
@@ -153,7 +153,7 @@ check "bulk load" c2s load -c "$CFG"
 check "validate after bulk load (as of T0)" validate "$T0"
 show_dlq .local/dlq/torture
 
-step "3b. Data-only path: schema promoted from the main job (as DEV -> UAT/PROD), then load only"
+step "3b. Data-only path: schema promoted from the main job (as DEV -> UAT/PROD), then load only (EXPORT)"
 DCFG=tests/e2e/job.torture-dataonly.yaml
 DD=.local/jobs/torture-dataonly
 rm -rf "$DD" .local/dlq/torture-dataonly

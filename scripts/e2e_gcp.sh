@@ -110,8 +110,8 @@ must c2s convert -c "$CFG"
 check "schema apply (creates the PostgreSQL-dialect database)" c2s schema apply -c "$CFG" --phase tables --create-database
 
 step "3. Snapshot to Cloud Storage + Dataflow bulk load"
-check "snapshot: EXPORT to gs://" c2s snapshot -c "$CFG"
-g storage ls -r "gs://$BUCKET/torture/snapshot/" | grep -c parquet | xargs echo "  parquet files:"
+check "snapshot: as of T0 to gs://" c2s snapshot -c "$CFG"
+g storage ls -r "gs://$BUCKET/torture/snapshot/" | grep -cE 'parquet|ndjson' | xargs echo "  snapshot files:"
 T0=$(python3 -c "import json; print(json.load(open('$JD/snapshot.json'))['t0'])")
 check "bulk load on Dataflow" c2s load -c "$CFG" -- "${DF[@]}" --job_name "c2s-torture-load-$(date +%H%M%S)"
 check "validate after bulk load (as of T0)" c2s validate -c "$CFG" --as-of "$T0"

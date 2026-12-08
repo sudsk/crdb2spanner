@@ -323,9 +323,10 @@ crdb2spanner schema apply -c $CFG --phase indexes
 
 **Check:** `validate` shows every table `OK` at T0.
 
-The snapshot uses `EXPORT` unless the job sets `snapshot.method: changefeed` (scan-only changefeeds at
-T0; [usage](usage.md#snapshot-method)). With that method `snapshot` waits until every scan has
-finished, and the scans protect T0 from garbage collection while they run.
+The snapshot uses scan-only changefeeds at T0 by default ([usage](usage.md#snapshot-method)):
+`snapshot` waits until every scan has finished, and the scans protect T0 from garbage collection
+while they run. Set `snapshot.method: export` to use `EXPORT ... AS OF T0` instead (needed for
+tables with several column families).
 
 ### B5. Change sync
 

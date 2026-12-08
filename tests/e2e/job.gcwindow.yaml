@@ -14,6 +14,7 @@ target:
   emulator_host: localhost:9010
 
 snapshot:
+  method: export            # keep the EXPORT path covered (main job uses the default, changefeed)
   export_uri: nodelocal://1/gcwin/snapshot
   read_path: ./.local/extern/gcwin/snapshot
 

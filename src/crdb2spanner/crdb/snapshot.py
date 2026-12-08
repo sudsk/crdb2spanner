@@ -1,11 +1,12 @@
 """Consistent snapshot: pick T0 (an HLC timestamp) and write every table as of T0.
 
 Two methods (``snapshot.method``):
-  export      ``EXPORT INTO PARQUET ... AS OF SYSTEM TIME T0`` (synchronous, one statement per table)
-  changefeed  ``CREATE CHANGEFEED ... WITH cursor = T0, initial_scan = 'only'``: one scan-only
+  changefeed  (default) ``CREATE CHANGEFEED ... WITH cursor = T0, initial_scan = 'only'``: one scan-only
               changefeed per table, writing JSON files like the CDC changefeeds. Cockroach Labs'
               recommended replacement for EXPORT; the jobs protect T0 from garbage collection
               while they run, and the rows use the same JSON encoding as CDC.
+  export      ``EXPORT INTO PARQUET ... AS OF SYSTEM TIME T0`` (synchronous, one statement per table);
+              may be deprecated, but works for tables with several column families
 
 The same T0 is later used as the CDC changefeed ``cursor``, so bulk + CDC have no gap/overlap.
 """

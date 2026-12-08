@@ -21,6 +21,7 @@ primary_key_overrides:
 # rename_columns: {"messages._id": "message_id"}       # default rule gives id_
 
 snapshot:
+  method: export            # keep the EXPORT path covered (main job uses the default, changefeed)
   export_uri: nodelocal://1/torture-dataonly/snapshot
   read_path: ./.local/extern/torture-dataonly/snapshot
 

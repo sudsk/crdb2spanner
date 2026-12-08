@@ -32,7 +32,7 @@ c2s assess -c "$CFG"
 c2s convert -c "$CFG"
 c2s schema apply -c "$CFG" --phase tables
 
-step "Snapshot (EXPORT AS OF SYSTEM TIME T0) + bulk load"
+step "Snapshot (as of T0) + bulk load"
 c2s snapshot -c "$CFG"
 c2s load -c "$CFG"
 
