@@ -10,6 +10,8 @@
 
 **Minimal-downtime migration from CockroachDB to Cloud Spanner (PostgreSQL dialect), built on Python and Dataflow.**
 
+![crdb2spanner flow: CockroachDB changefeeds write the snapshot (as of T0) and the changes after T0 to Cloud Storage; Dataflow loads the snapshot and streams the changes into Spanner](docs/img/gcp-runbook-flow.svg)
+
 > **Status: v0.1 (alpha).** The full migration, data-only and CDC paths pass end to end against CockroachDB v24.3, on the Spanner emulator and on real GCP (Cloud Storage, Dataflow, Spanner PostgreSQL dialect). Not yet tested at production scale or used in production. Details: [docs/status.md](docs/status.md).
 
 ## Why this exists
@@ -17,7 +19,7 @@
 Google Cloud has a guided, minimal-downtime path to Spanner for MySQL and PostgreSQL (Spanner Migration Tool with Datastream and Dataflow), but **none for CockroachDB**: Datastream has no CockroachDB source. `crdb2spanner` fills that gap, working like a "DMS for CockroachDB":
 
 - **One job YAML per database** (source, target, locations), driving the phases *assess → convert → load → replicate → validate → cut over*
-- **Consistent initial load:** every table exported by CockroachDB as of one timestamp (T0) to Cloud Storage, then loaded into Spanner by a Dataflow batch job
+- **Consistent initial load:** every table written by CockroachDB to Cloud Storage as of one timestamp (T0), by scan-only changefeeds (or `EXPORT`), then loaded into Spanner by a Dataflow batch job
 - **CDC from T0:** CockroachDB changefeeds → Cloud Storage → Pub/Sub notifications → a streaming Dataflow job, with no gap or overlap with the load; safe to replay and restart
 - **Schema conversion** from the live catalog, applied in phases (tables, indexes after the load, foreign keys after cutover), or a check against a schema promoted from another environment
 - **Validation:** an exact source-versus-target compare at a chosen timestamp
