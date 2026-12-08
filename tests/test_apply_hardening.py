@@ -298,6 +298,7 @@ def _new_customer():
 
 
 def test_unique_violation_is_retried_until_it_clears(monkeypatch):
+    """Batch retry stage (after every other write): waits in place until the delete has landed."""
     monkeypatch.setattr(spanner_sink.time, "sleep", lambda s: None)
     db = _ConflictDb(conflict_writes=3)  # batch + single op + first retry fail, then the delete has landed
     out = list(_sink(db, 120).process(("s|1", [_new_customer()])))
@@ -310,6 +311,80 @@ def test_unique_violation_goes_to_dlq_after_the_retry_window(monkeypatch):
     monkeypatch.setattr(spanner_sink.time, "monotonic", lambda: next(clock))
     out = list(_sink(_ConflictDb(conflict_writes=10**6), 120).process(("s|1", [_new_customer()])))
     assert len(out) == 1 and out[0].tag == "dlq" and "Unique index" in out[0].value
+
+
+def test_main_apply_stage_never_waits_on_a_unique_violation(monkeypatch):
+    """Two shards each holding an insert that waits for a delete queued behind the other would
+    deadlock if the main stage waited in place; it hands the op to the retry output instead."""
+    monkeypatch.setattr(spanner_sink.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("waited")))
+    sink = _sink(_ConflictDb(conflict_writes=2), 120)
+    sink.defer_constraint = True
+    out = list(sink.process(("s|1", [_new_customer()])))
+    assert len(out) == 1 and out[0].tag == spanner_sink.RETRY and out[0].value.key == ("new-id",)
+
+
+class _Bag:
+    def __init__(self):
+        self.items = []
+
+    def add(self, x):
+        self.items.append(x)
+
+    def read(self):
+        return list(self.items)
+
+    def clear(self):
+        self.items = []
+
+
+class _Value:
+    def __init__(self):
+        self.v = None
+
+    def read(self):
+        return self.v
+
+    def write(self, v):
+        self.v = v
+
+    def clear(self):
+        self.v = None
+
+
+class _Timer:
+    def __init__(self):
+        self.at = []
+
+    def set(self, ts):
+        self.at.append(ts)
+
+
+def _retry_fn(db, retry_s=120):
+    from google.cloud import spanner
+
+    fn = spanner_sink.ConstraintRetry("p", "i", "d", "{}", mode="fast", constraint_retry_s=retry_s)
+    fn._spanner, fn.db, fn.index_count, fn._commit_kw = spanner, db, {}, {}
+    return fn
+
+
+def test_streaming_retry_reapplies_on_timer_with_backoff():
+    db = _ConflictDb(conflict_writes=1)  # first timer still conflicts, second succeeds
+    fn, bag, delay, timer = _retry_fn(db), _Bag(), _Value(), _Timer()
+    fn.process(("customers|3", _new_customer()), bag, delay, timer)
+    fn.process(("customers|3", _new_customer()), bag, delay, timer)  # a second op: no second timer
+    assert len(timer.at) == 1 and delay.read() == 1.0 and len(bag.read()) == 2
+    assert list(fn.retry(bag, delay, timer)) == []          # the first is still blocked by the unique index...
+    assert len(bag.read()) == 1 and delay.read() == 2.0 and len(timer.at) == 2  # one landed, one waits again
+    assert list(fn.retry(bag, delay, timer)) == []          # ...then the delete has landed
+    assert bag.read() == [] and delay.read() is None and db.log == [("upsert", "customers")] * 2
+
+
+def test_streaming_retry_gives_up_after_the_window():
+    fn, bag, delay, timer = _retry_fn(_ConflictDb(conflict_writes=10**6), retry_s=0.0), _Bag(), _Value(), _Timer()
+    fn.constraint_retry_s = 0
+    fn.process(("customers|3", _new_customer()), bag, delay, timer)
+    out = list(fn.retry(bag, delay, timer))
+    assert len(out) == 1 and out[0].tag == "dlq" and bag.read() == [] and delay.read() is None
 
 
 def test_other_errors_go_straight_to_the_dlq(monkeypatch):

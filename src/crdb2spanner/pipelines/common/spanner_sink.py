@@ -17,8 +17,10 @@ instead of failing its neighbours.
 Unique-index violations are usually transient in CDC: a row that takes over a unique value (a
 primary-key change, or a delete then re-insert with the same email) arrives as a delete of the old
 row and an insert of the new one, and the two can land in different shards. If the insert commits
-first, Spanner rejects it until the delete commits. Such ops are retried with backoff for
-``constraint_retry_s`` before they go to the DLQ.
+first, Spanner rejects it until the delete commits. Such ops are not retried in place (a waiting
+batch would hold up its shard, and two shards can each wait for the other): they go to the
+``retry`` output, and ``ConstraintRetry`` (streaming: per-shard state + timers) or a retry after
+all writes (batch) applies them again for up to ``constraint_retry_s`` before the DLQ.
 """
 
 from __future__ import annotations
@@ -31,7 +33,11 @@ from collections import defaultdict
 from typing import Iterable
 
 import apache_beam as beam
+from apache_beam.coders import PickleCoder
 from apache_beam.metrics import Metrics
+from apache_beam.transforms.timeutil import TimeDomain
+from apache_beam.transforms.userstate import BagStateSpec, ReadModifyWriteStateSpec, TimerSpec, on_timer
+from apache_beam.utils.timestamp import Duration, Timestamp
 
 from ...schema.mapping import MappingSpec
 from ...schema.values import canonical, from_wire, wire
@@ -39,6 +45,7 @@ from .envelope import HLC, supersedes
 from .ops import DLQ, Op, dlq_record
 
 SHADOW_COLS = ["c2s_hlc_wall", "c2s_hlc_logical", "c2s_deleted"]
+RETRY = "retry"  # ops rejected by a unique index / foreign key, to apply again later
 
 
 def is_constraint_violation(e: BaseException) -> bool:
@@ -112,7 +119,7 @@ class SpannerApply(beam.DoFn):
                  mode: str = "strict", emulator_host: str | None = None, *,
                  max_commit_delay_ms: int = 100, commit_timeout_s: int = 60,
                  max_mutations: int = 60000, transaction_tag: str = "crdb2spanner",
-                 constraint_retry_s: float = 120):
+                 constraint_retry_s: float = 120, defer_constraint: bool = False):
         assert mode in ("bulk", "fast", "strict")
         assert 0 <= max_commit_delay_ms <= 500, "Spanner allows a max_commit_delay of 0-500 ms"
         self.project, self.instance_id, self.database_id = project, instance, database
@@ -120,6 +127,7 @@ class SpannerApply(beam.DoFn):
         self.max_commit_delay_ms, self.commit_timeout_s = max_commit_delay_ms, commit_timeout_s
         self.max_mutations, self.transaction_tag = max_mutations, transaction_tag
         self.constraint_retry_s = constraint_retry_s
+        self.defer_constraint = defer_constraint  # True: emit to RETRY instead of waiting here
         self.constraint_waits = Metrics.counter("spanner", "ops_constraint_retried")
         self.constraint_cleared = Metrics.counter("spanner", "ops_constraint_cleared")
         self.applied = Metrics.counter("spanner", "ops_applied")
@@ -172,14 +180,18 @@ class SpannerApply(beam.DoFn):
                     self.applied.inc()
                 except Exception as e:  # noqa: BLE001
                     if self.constraint_retry_s > 0 and is_constraint_violation(e):
-                        waiting.append((op, e))
+                        if self.defer_constraint:
+                            self.constraint_waits.inc()
+                            yield beam.pvalue.TaggedOutput(RETRY, op)
+                        else:
+                            waiting.append((op, e))
                     else:
                         yield self._dead_letter(op, e)
             if waiting:
                 yield from self._retry_constraint_violations(waiting)
 
     def _retry_constraint_violations(self, waiting: list[tuple[Op, Exception]]):
-        """Retry ops rejected by a unique index / foreign key until the related change commits."""
+        """Wait in place and retry (batch retry stage, after every other write has finished)."""
         self.constraint_waits.inc(len(waiting))
         deadline = time.monotonic() + self.constraint_retry_s
         delay = 1.0
@@ -260,3 +272,50 @@ class SpannerApply(beam.DoFn):
         for shadow_table, values in shadow_rows.items():
             pk_cols = next(pk for st, pk in self.shadow.values() if st == shadow_table)
             txn.insert_or_update(table=shadow_table, columns=pk_cols + SHADOW_COLS, values=values)
+
+
+class ConstraintRetry(SpannerApply):
+    """Streaming retry for ops rejected by a unique index / foreign key.
+
+    Input: ``(shard_key, op)``. Ops wait in per-shard state and are re-applied on a processing-time
+    timer with backoff (1 s, 2 s, 4 s ... 30 s) until they succeed or ``constraint_retry_s`` has
+    passed since they first arrived here, then go to the DLQ. Nothing blocks: the main apply
+    stage keeps committing, so the delete an insert is waiting for can land.
+    """
+
+    PENDING = BagStateSpec("pending", PickleCoder())
+    DELAY = ReadModifyWriteStateSpec("delay", PickleCoder())  # current backoff; None = no timer set
+    TIMER = TimerSpec("retry", TimeDomain.REAL_TIME)
+
+    def process(self, element, pending=beam.DoFn.StateParam(PENDING),
+                delay=beam.DoFn.StateParam(DELAY), timer=beam.DoFn.TimerParam(TIMER)):
+        _, op = element
+        pending.add((op, time.time()))
+        if delay.read() is None:
+            delay.write(1.0)
+            timer.set(Timestamp.now() + Duration(seconds=1))
+
+    @on_timer(TIMER)
+    def retry(self, pending=beam.DoFn.StateParam(PENDING), delay=beam.DoFn.StateParam(DELAY),
+              timer=beam.DoFn.TimerParam(TIMER)):
+        items = list(pending.read())
+        pending.clear()
+        still = []
+        for op, first in items:
+            try:
+                self._write([op])  # strict mode re-reads the shadow row: a newer change still wins
+                self.applied.inc()
+                self.constraint_cleared.inc()
+            except Exception as e:  # noqa: BLE001
+                if is_constraint_violation(e) and time.time() - first < self.constraint_retry_s:
+                    still.append((op, first))
+                else:
+                    yield self._dead_letter(op, e)
+        if still:
+            for item in still:
+                pending.add(item)
+            d = min((delay.read() or 1.0) * 2, 30.0)
+            delay.write(d)
+            timer.set(Timestamp.now() + Duration(seconds=d))
+        else:
+            delay.clear()

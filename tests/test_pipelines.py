@@ -290,3 +290,76 @@ def test_bulk_load_from_changefeed_scan_files(job, monkeypatch):
 
     assert set(seen_modes) == {"bulk"}
     assert {k: v["name"] for k, v in STORE.items()} == {("users", ("rome", u(i))): f"n{i}" for i in range(25)}
+
+
+class _UniqueDb:
+    """Spanner fake for the sink (module level: Beam pickles DoFns, so state must live here).
+    Rejects the insert of NEW twice with a unique-index violation (the old row's delete not yet
+    committed), as the main stage's chunk and single-op attempts would see it."""
+
+    NEW = "00000000-0000-0000-0000-000000000002"
+    rejected = 0
+
+    def batch(self, **kw):
+        return _UniqueBatch()
+
+
+class _UniqueBatch:
+    def __enter__(self):
+        self.ops = []
+        return self
+
+    def __exit__(self, exc_type, *a):
+        if exc_type:
+            return False
+        with LOCK:
+            if any(k == "u" and v[1] == _UniqueDb.NEW for k, _, v in self.ops) and _UniqueDb.rejected < 2:
+                _UniqueDb.rejected += 1
+                from google.api_core.exceptions import AlreadyExists
+                raise AlreadyExists("Unique index violation on index users_name_key")
+            for k, t, v in self.ops:
+                if k == "u":
+                    STORE[(t, tuple(v))] = True
+                else:
+                    STORE.pop((t, tuple(v)), None)
+
+    def insert_or_update(self, table, columns, values):
+        for v in values:
+            self.ops.append(("u", table, [v[columns.index("city")], v[columns.index("id")]]))
+
+    def delete(self, table, keyset):
+        for k in keyset.keys:
+            self.ops.append(("d", table, list(k)))
+
+
+def _unique_db_setup(self):
+    from google.cloud import spanner
+
+    self._spanner, self.db, self.index_count, self._commit_kw, self.shadow = spanner, _UniqueDb(), {}, {}, {}
+
+
+def test_batch_replay_retries_unique_violations_after_all_writes(job, monkeypatch):
+    """A row taking over another's unique value: its insert is rejected until the old row's delete
+    commits. The main stage hands it on instead of waiting; the retry after the GroupByKey applies it."""
+    from crdb2spanner.pipelines.common import spanner_sink as sink_mod
+
+    cfg, mapping, tmp = job
+    STORE.clear()
+    _UniqueDb.rejected = 0
+    monkeypatch.setattr(sink_mod.SpannerApply, "setup", _unique_db_setup)
+    monkeypatch.setattr(sink_mod.time, "sleep", lambda s: None)
+    old, new = "00000000-0000-0000-0000-000000000001", _UniqueDb.NEW
+    STORE[("users", ("rome", old))] = True
+    d = tmp / "cdc" / "users" / "2026-12-08"
+    d.mkdir(parents=True)
+    (d / "a-users-1.ndjson").write_text("\n".join([
+        _line(["rome", old], None, HLC(10)),                                          # old key deleted
+        _line(["rome", new], {"id": new, "city": "rome", "name": "moved"}, HLC(10)),  # new key inserted
+    ]) + "\n")
+
+    with TestPipeline(runner="FnApiRunner") as p:
+        cdc_apply.build(p, cfg, mapping, ["users"], source="files", streaming=False)
+
+    assert _UniqueDb.rejected == 2
+    assert set(STORE) == {("users", ("rome", new))}
+    assert not any("spanner_write" in f.read_text() for f in (tmp / "dlq").glob("*.jsonl"))

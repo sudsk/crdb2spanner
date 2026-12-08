@@ -26,10 +26,10 @@ from apache_beam.options.pipeline_options import PipelineOptions, StandardOption
 from ..config import JobConfig
 from ..schema.mapping import MappingSpec
 from .common.envelope import ChangeEvent, EnvelopeError, ResolvedEvent, parse_message
-from .common.io import ShardAndBatch, WriteDlq, pick_local_runner, ship_package
+from .common.io import ShardAndBatch, WriteDlq, pick_local_runner, shard_key, ship_package
 from .common.lww import LatestWinsDoFn
 from .common.ops import DLQ, EventToOp, dlq_record
-from .common.spanner_sink import SpannerApply
+from .common.spanner_sink import RETRY, ConstraintRetry, SpannerApply
 
 log = logging.getLogger(__name__)
 RESOLVED = "resolved"
@@ -225,19 +225,29 @@ def build(p: beam.Pipeline, cfg: JobConfig, mapping: MappingSpec, tables: list[s
     ops = latest | "ToOps" >> beam.ParDo(EventToOp(mapping_json)).with_outputs(DLQ, main="ops")
     dlqs.append(ops[DLQ])
 
+    sink_args = (cfg.target.project, cfg.target.instance, cfg.target.database, mapping_json)
+    sink_kw = dict(mode=cfg.apply.mode, emulator_host=cfg.target.emulator_host,
+                   max_commit_delay_ms=cfg.apply.max_commit_delay_ms, commit_timeout_s=cfg.apply.commit_timeout_s,
+                   max_mutations=cfg.apply.max_mutations_per_commit, transaction_tag=f"c2s-{cfg.job_id}",
+                   constraint_retry_s=cfg.apply.constraint_retry_s)
     written = (
         ops.ops
         | "ShardBatch" >> ShardAndBatch(cfg.apply.num_shards, cfg.apply.batch_size,
                                         cfg.apply.max_batch_latency_s if streaming else None)
-        | "Apply" >> beam.ParDo(SpannerApply(
-            cfg.target.project, cfg.target.instance, cfg.target.database, mapping_json,
-            mode=cfg.apply.mode, emulator_host=cfg.target.emulator_host,
-                max_commit_delay_ms=cfg.apply.max_commit_delay_ms, commit_timeout_s=cfg.apply.commit_timeout_s,
-                max_mutations=cfg.apply.max_mutations_per_commit,
-                transaction_tag=f"c2s-{cfg.job_id}",
-                constraint_retry_s=cfg.apply.constraint_retry_s)).with_outputs(DLQ, main="ok")
+        | "Apply" >> beam.ParDo(SpannerApply(*sink_args, **sink_kw, defer_constraint=True))
+        .with_outputs(DLQ, RETRY, main="ok")
     )
     dlqs.append(written[DLQ])
+    # writes rejected by a unique index (a value moving between rows, its delete not yet applied):
+    # retried away from the main stage so no shard waits for another
+    n = cfg.apply.num_shards
+    keyed_retry = written[RETRY] | "RetryKey" >> beam.Map(lambda op: (shard_key(op, n), op))
+    if streaming:
+        retried = keyed_retry | "Retry" >> beam.ParDo(ConstraintRetry(*sink_args, **sink_kw)).with_outputs(DLQ, main="ok")
+    else:  # batch: the GroupByKey waits for every other write, then the retry may still wait in place
+        retried = (keyed_retry | "RetryAfterAll" >> beam.GroupByKey()
+                   | "Retry" >> beam.ParDo(SpannerApply(*sink_args, **sink_kw)).with_outputs(DLQ, main="ok"))
+    dlqs.append(retried[DLQ])
     _ = dlqs | "FlattenDlq" >> beam.Flatten() | "Dlq" >> WriteDlq(cfg.apply, "cdc", streaming)
 
 
