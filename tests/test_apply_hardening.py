@@ -400,3 +400,28 @@ def test_other_errors_go_straight_to_the_dlq(monkeypatch):
 
     out = list(_sink(_BadDb(), 120).process(("s|1", [_new_customer()])))
     assert len(out) == 1 and out[0].tag == "dlq"
+
+
+def test_strict_write_survives_a_stale_transaction_flag():
+    """google-cloud-spanner sets a per-thread "transaction running" flag before checking out a
+    session and only clears it if the checkout succeeded; one failed checkout then made every later
+    write on that worker thread fail with "nested transactions" (seen on Dataflow)."""
+    import threading
+
+    calls = []
+
+    class _Db:
+        _local = threading.local()
+
+        def run_in_transaction(self, fn, *a, **kw):
+            if getattr(self._local, "transaction_running", False):
+                raise RuntimeError("Spanner does not support nested transactions.")
+            calls.append(a)
+
+    from google.cloud import spanner
+
+    sink = spanner_sink.SpannerApply("p", "i", "d", "{}", mode="strict")
+    sink._spanner, sink.db, sink.index_count, sink._commit_kw = spanner, _Db(), {}, {}
+    sink.db._local.transaction_running = True  # left behind by a failed session checkout
+    sink._write([_new_customer()])
+    assert len(calls) == 1

@@ -130,6 +130,7 @@ class SpannerApply(beam.DoFn):
         self.defer_constraint = defer_constraint  # True: emit to RETRY instead of waiting here
         self.constraint_waits = Metrics.counter("spanner", "ops_constraint_retried")
         self.constraint_cleared = Metrics.counter("spanner", "ops_constraint_cleared")
+        self.stale_txn_flag = Metrics.counter("spanner", "stale_transaction_flag_cleared")
         self.applied = Metrics.counter("spanner", "ops_applied")
         self.skipped = Metrics.counter("spanner", "ops_skipped_stale")
         self.failed = Metrics.counter("spanner", "ops_failed")
@@ -225,6 +226,13 @@ class SpannerApply(beam.DoFn):
     def _write(self, ops: list[Op]) -> None:
         self.commits.inc()
         if self.mode == "strict" and any(o.hlc is not None for o in ops):
+            # The client marks a thread as "in a transaction" before it checks out a session and
+            # clears the mark only if the checkout succeeded, so one failed checkout makes every
+            # later transaction on that thread fail with "nested transactions". We never nest.
+            local = getattr(self.db, "_local", None)
+            if local is not None and getattr(local, "transaction_running", False):
+                local.transaction_running = False
+                self.stale_txn_flag.inc()
             self.db.run_in_transaction(self._strict_txn, ops, transaction_tag=self.transaction_tag,
                                        **self._commit_kw)
             return
