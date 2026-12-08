@@ -15,6 +15,7 @@ Flow (ARCHITECTURE.md 4.6)
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 
@@ -112,21 +113,51 @@ def notified_file(attributes: dict, base: str, tables: set[str]):
     return (table, path) if table in tables else None
 
 
+def resolved_from_name(path: str) -> str | None:
+    """A changefeed ``<YYYYMMDDHHMMSS><9-digit ns><10-digit logical>.RESOLVED`` file holds only
+    ``{"resolved": "<hlc>"}`` and its name encodes the same HLC, so there is no need to open it.
+    Returns that line, or None if the name is not in that form."""
+    name = path.rsplit("/", 1)[-1]
+    if not name.endswith(".RESOLVED"):
+        return None
+    stem = name[: -len(".RESOLVED")]
+    if len(stem) != 33 or not stem.isdigit():
+        return None
+    import calendar
+    import time as _time
+
+    try:
+        secs = calendar.timegm(_time.strptime(stem[:14], "%Y%m%d%H%M%S"))
+    except ValueError:
+        return None
+    return json.dumps({"resolved": f"{secs * 10**9 + int(stem[14:23])}.{stem[23:]}"})
+
+
+def file_lines(path: str) -> list[str]:
+    """Non-empty lines of a changefeed file (RESOLVED files are read from their name)."""
+    synth = resolved_from_name(path)
+    if synth is not None:
+        return [synth]
+    from apache_beam.io.filesystems import FileSystems
+
+    with FileSystems.open(path) as f:
+        return [ln for ln in f.read().decode("utf-8").splitlines() if ln.strip()]
+
+
 class ReadNotifiedFile(beam.DoFn):
     """(table, path) -> (table, line) for every line of the changefeed file."""
 
     def __init__(self):
         self.files = Metrics.counter("cdc", "notified_files")
+        self.resolved = Metrics.counter("cdc", "resolved_from_name")
 
     def process(self, item):
-        from apache_beam.io.filesystems import FileSystems
-
         table, path = item
         self.files.inc()
-        with FileSystems.open(path) as f:
-            for ln in f.read().decode("utf-8").splitlines():
-                if ln.strip():
-                    yield table, ln
+        if path.endswith(".RESOLVED") and resolved_from_name(path) is not None:
+            self.resolved.inc()
+        for ln in file_lines(path):
+            yield table, ln
 
 
 def _read_notified(p, cfg: JobConfig, tables: list[str]):
@@ -170,9 +201,11 @@ def _read_files_table(p, base: str, table: str, follow: bool, interval_s: int, p
             lambda md: md.path.endswith(".ndjson") or md.path.endswith(".RESOLVED")
             or md.path.endswith(".json"))
         | f"Readable[{table}]" >> beam.ParDo(SkipUnreadable())
-        | f"Open[{table}]" >> fileio.ReadMatches()
-        | f"Lines[{table}]" >> beam.FlatMap(
-            lambda f: [ln for ln in f.read_utf8().splitlines() if ln.strip()])
+        | f"Paths[{table}]" >> beam.Map(lambda md: md.path)
+        # the match yields one bundle of file names; spread it so files are read in parallel
+        # (and autoscaling has work to hand to new workers)
+        | f"Spread[{table}]" >> beam.Reshuffle()
+        | f"Lines[{table}]" >> beam.FlatMap(file_lines)
     )
 
 

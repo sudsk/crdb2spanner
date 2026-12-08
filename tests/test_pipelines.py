@@ -363,3 +363,20 @@ def test_batch_replay_retries_unique_violations_after_all_writes(job, monkeypatc
     assert _UniqueDb.rejected == 2
     assert set(STORE) == {("users", ("rome", new))}
     assert not any("spanner_write" in f.read_text() for f in (tmp / "dlq").glob("*.jsonl"))
+
+
+def test_resolved_files_are_read_from_their_name(tmp_path):
+    """RESOLVED files carry only the HLC that their name encodes; reading them costs a file open
+    each (thousands per hour per table), so the name is used instead."""
+    from crdb2spanner.pipelines.cdc_apply import file_lines, resolved_from_name
+
+    # real name and content from a GCP run: 45 bytes, {"resolved":"1796740567117503932.0000000000"}
+    name = "202612081436071175039320000000000.RESOLVED"
+    assert json.loads(resolved_from_name(f"gs://b/j/cdc/customers/2026-12-08/{name}")) == {
+        "resolved": "1796740567117503932.0000000000"}
+    assert file_lines(f"/nonexistent/{name}") == [resolved_from_name(name)]  # never opened
+    for odd in ("1.RESOLVED", "2026120814360711750393200000000xx.RESOLVED", "a-users-1.ndjson"):
+        assert resolved_from_name(odd) is None
+    data = tmp_path / "a-users-1.ndjson"
+    data.write_text('{"a": 1}\n\n{"b": 2}\n')
+    assert file_lines(str(data)) == ['{"a": 1}', '{"b": 2}']
