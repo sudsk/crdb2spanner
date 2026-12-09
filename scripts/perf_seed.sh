@@ -2,12 +2,14 @@
 # Add rows to perf.items in batches (each batch is its own transaction).
 #   scripts/perf_seed.sh <total_rows> [batch_rows]      e.g. scripts/perf_seed.sh 10000000
 # Re-running adds more rows after the current max(seq), so 10M can grow to 50M later.
+# Parallel: give each run its own range with START (rows go to seq START+1 .. START+total), e.g.
+#   for i in 0 1 2 3; do START=$((i * 2500000)) ./perf_seed.sh 2500000 & done; wait
 # Needs: CSQL, a cockroach sql command as root, e.g.
 #   export CSQL="cockroach sql --certs-dir=/var/lib/cockroach/certs --host=$IP"
 set -euo pipefail
 TOTAL=${1:?total rows}; BATCH=${2:-100000}
 : "${CSQL:?set CSQL to a cockroach sql command (root)}"
-START=$($CSQL -d perf --format=csv -e "SELECT coalesce(max(seq), 0) FROM items" | tail -1)
+START=${START:-$($CSQL -d perf --format=csv -e "SELECT coalesce(max(seq), 0) FROM items" | tail -1)}
 echo "adding $TOTAL rows after seq $START, $BATCH per transaction"
 t0=$(date +%s); done_rows=0
 while [ "$done_rows" -lt "$TOTAL" ]; do
