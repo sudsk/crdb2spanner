@@ -27,7 +27,11 @@ curl -fsSL https://raw.githubusercontent.com/sudsk/crdb2spanner/main/tests/perf/
 curl -fsSL -o perf_seed.sh   https://raw.githubusercontent.com/sudsk/crdb2spanner/main/scripts/perf_seed.sh
 curl -fsSL -o perf_writes.sh https://raw.githubusercontent.com/sudsk/crdb2spanner/main/scripts/perf_writes.sh
 chmod +x perf_*.sh
-./perf_seed.sh 10000000                 # 100,000 rows per transaction; re-run to add more
+# fast: generate CSV into the node's extern folder (<store>/extern), then IMPORT INTO (a few minutes)
+curl -fsSL -o perf_gen_csv.py https://raw.githubusercontent.com/sudsk/crdb2spanner/main/scripts/perf_gen_csv.py
+python3 perf_gen_csv.py --rows 10000000 --files 8 --out <store>/extern/perf   # prints the IMPORT statement
+$CSQL -e "<the printed IMPORT INTO statement>"
+# slow alternative (~3,000 rows/s on one 4-vCPU node): ./perf_seed.sh 10000000
 $CSQL -e "SELECT count(*), pg_size_pretty(sum(range_size)) FROM perf.public.items, [SHOW RANGES FROM TABLE perf.public.items WITH DETAILS]" 2>/dev/null || true
 ```
 
