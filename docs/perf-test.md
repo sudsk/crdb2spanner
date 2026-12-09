@@ -90,6 +90,6 @@ subscription, and `gcloud spanner instances delete c2s-perf`.
 
 ## Results
 
-| Date | Source | Spanner | Dataflow | Rows / size | Scan | Load | Validate | CDC kept up at |
+| Date | Source | Spanner | Dataflow | Rows / size | Scan | Load | Validate | CDC |
 |---|---|---|---|---|---|---|---|---|
-| | | | | | | | | |
+| 2026-12-09 | CockroachDB v24.3, 1 node, e2-standard-4, SSD | 1,000 PU, regional | n2-standard-4, autoscaling (3 for load, 1 to 4 for CDC) | 10M rows, 4.9 GB JSON in 286 files | 7 min 32 s (~22,000 rows/s) | 22 min 53 s (~15,000 rows/s writing) | counts 10M = 10M at T0 | ~490 rows/s of updates for 10 min; all 292,447 applied, caught up ~5 min after writes stopped |
