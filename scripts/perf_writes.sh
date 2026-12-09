@@ -12,12 +12,14 @@ MAXSEQ=$($CSQL -d perf --format=csv -e "SELECT max(seq) FROM items" | tail -1)
 STMTS=$(( RATE / B > 0 ? RATE / B : 1 ))
 echo "~$(( STMTS * B )) rows/s for ${SECS}s ($STMTS statements of $B rows a second); max seq $MAXSEQ"
 next_new=$(( MAXSEQ + 1 ))
+n=0   # statements sent so far: every 10th is an INSERT, across seconds
 gen() {
   local end=$(( $(date +%s) + SECS )) i
   while [ "$(date +%s)" -lt "$end" ]; do
     local tick=$(date +%s%N)
     for (( i = 0; i < STMTS; i++ )); do
-      if (( i % 10 == 9 )); then
+      n=$(( n + 1 ))
+      if (( n % 10 == 0 )); then
         echo "INSERT INTO items (seq, customer, status, amount, attrs, note)
               SELECT g, 'cust-' || (g % 100000)::STRING, 'new', 1.00, '{\"src\": \"perf\"}', 'new row'
               FROM generate_series($next_new, $(( next_new + B - 1 ))) AS g;"
