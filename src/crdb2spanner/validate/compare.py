@@ -179,8 +179,19 @@ def _column_diff(tm: TableMap, src: list[str] | None, tgt: list[str] | None) -> 
     return "  [" + "; ".join(parts[:3]) + "]" if parts else ""
 
 
+def count_table(conn, db, cfg: JobConfig, tm: TableMap, as_of_hlc: str) -> TableResult:
+    """Row counts only, computed inside each database: seconds instead of a full scan."""
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM {_q(cfg.source.database)}.{_q(cfg.source.schema)}."
+                    f"{_q(tm.source)} AS OF SYSTEM TIME '{as_of_hlc}'")
+        src = int(cur.fetchone()[0])
+    with db.snapshot() as snap:  # strong read
+        tgt = int(list(snap.execute_sql(f"SELECT count(*) FROM {_q(tm.target)}"))[0][0])
+    return TableResult(table=tm.source, source_rows=src, target_rows=tgt, mismatched_buckets=0, sample_diffs=[])
+
+
 def run(cfg: JobConfig, mapping: MappingSpec, tables: list[str], as_of_hlc: str | None = None,
-        buckets: int = 1024, log=print) -> list[TableResult]:
+        buckets: int = 1024, log=print, counts_only: bool = False) -> list[TableResult]:
     from ..crdb import connect
     from ..crdb.snapshot import current_hlc
 
@@ -191,11 +202,16 @@ def run(cfg: JobConfig, mapping: MappingSpec, tables: list[str], as_of_hlc: str 
     results = []
     with connect(cfg.source.resolve_dsn()) as conn:
         as_of_hlc = as_of_hlc or current_hlc(conn)
-        log(f"validating as of {as_of_hlc} ({hlc_to_datetime(as_of_hlc).isoformat()})")
+        log(f"validating {'row counts ' if counts_only else ''}as of {as_of_hlc} "
+            f"({hlc_to_datetime(as_of_hlc).isoformat()})")
         for t in tables:
-            r = compare_table(conn, db, cfg, mapping.table(t), as_of_hlc, buckets)
-            log(f"{'OK  ' if r.ok else 'FAIL'} {t}: source={r.source_rows} target={r.target_rows} "
-                f"bad_buckets={r.mismatched_buckets}")
+            if counts_only:
+                r = count_table(conn, db, cfg, mapping.table(t), as_of_hlc)
+                log(f"{'OK  ' if r.ok else 'FAIL'} {t}: source={r.source_rows} target={r.target_rows}")
+            else:
+                r = compare_table(conn, db, cfg, mapping.table(t), as_of_hlc, buckets)
+                log(f"{'OK  ' if r.ok else 'FAIL'} {t}: source={r.source_rows} target={r.target_rows} "
+                    f"bad_buckets={r.mismatched_buckets}")
             for d in r.sample_diffs[:10]:
                 log(f"      {d}")
             results.append(r)

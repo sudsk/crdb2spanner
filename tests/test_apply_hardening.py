@@ -425,3 +425,49 @@ def test_strict_write_survives_a_stale_transaction_flag():
     sink.db._local.transaction_running = True  # left behind by a failed session checkout
     sink._write([_new_customer()])
     assert len(calls) == 1
+
+
+def test_validate_counts_only_counts_in_each_database():
+    from types import SimpleNamespace
+
+    from crdb2spanner.validate.compare import count_table
+
+    seen = []
+
+    class _Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql):
+            seen.append(sql)
+
+        def fetchone(self):
+            return (10,)
+
+    class _Conn:
+        def cursor(self):
+            return _Cur()
+
+    class _Snap:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute_sql(self, sql):
+            seen.append(sql)
+            return iter([[9]])
+
+    class _Db:
+        def snapshot(self):
+            return _Snap()
+
+    cfg = SimpleNamespace(source=SimpleNamespace(database="perf", schema="public"))
+    r = count_table(_Conn(), _Db(), cfg, SimpleNamespace(source="items", target="items"), "5.0")
+    assert (r.source_rows, r.target_rows, r.ok) == (10, 9, False)
+    assert seen == ['SELECT count(*) FROM "perf"."public"."items" AS OF SYSTEM TIME \'5.0\'',
+                    'SELECT count(*) FROM "items"']

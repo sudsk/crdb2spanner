@@ -417,15 +417,22 @@ def replicate(ctx: typer.Context, config: Path = ConfigOpt,
 def validate(config: Path = ConfigOpt,
              table: Optional[list[str]] = typer.Option(None, "--table", "-t"),
              as_of: Optional[str] = typer.Option(None, help="HLC to compare at (default: now)"),
-             buckets: int = typer.Option(1024)):
+             buckets: int = typer.Option(1024),
+             counts_only: bool = typer.Option(False, "--counts-only",
+                                              help="compare row counts only (fast; does not check values)")):
     """Compare source and target at one timestamp (counts + bucketed row hashes)."""
     from ..validate.compare import run as run_validate
 
     cfg, jd, st = _ctx(config)
     mapping = _mapping(jd)
-    results = run_validate(cfg, mapping, _tables(cfg, mapping, table), as_of, buckets, log=typer.echo)
+    results = run_validate(cfg, mapping, _tables(cfg, mapping, table), as_of, buckets, log=typer.echo,
+                           counts_only=counts_only)
     (jd / "validation.json").write_text(json.dumps([r.__dict__ for r in results], indent=2))
     if all(r.ok for r in results):
+        if counts_only:
+            typer.secho("row counts match (values not compared: run validate without --counts-only for that)",
+                        fg="green")
+            return
         st.advance(jd, "VALIDATED", tables=len(results))
         typer.secho("validation passed", fg="green")
     else:
