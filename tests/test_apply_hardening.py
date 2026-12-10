@@ -471,3 +471,45 @@ def test_validate_counts_only_counts_in_each_database():
     assert (r.source_rows, r.target_rows, r.ok) == (10, 9, False)
     assert seen == ['SELECT count(*) FROM "perf"."public"."items" AS OF SYSTEM TIME \'5.0\'',
                     'SELECT count(*) FROM "items"']
+
+
+def test_primary_key_found_by_constraint_not_index_name():
+    """Liquibase names its lock table's key pk_databasechangeloglock, not CockroachDB's default
+    <table>_pkey; the key used to be missed (NO_PK blocker)."""
+    from types import SimpleNamespace
+
+    from crdb2spanner.crdb.catalog import _introspect_table
+
+    D = lambda *n: [SimpleNamespace(name=x) for x in n]  # noqa: E731
+    create = ("CREATE TABLE public.databasechangeloglock (\n\tid INT8 NOT NULL,\n\tlocked BOOL NULL,\n"
+              "\tCONSTRAINT pk_databasechangeloglock PRIMARY KEY (id ASC)\n)")
+
+    class _Cur:
+        description = None
+
+        def execute(self, sql, params=None):
+            s = sql.upper()
+            if "INFORMATION_SCHEMA.COLUMNS" in s:
+                self.rows = [("id", "INT8", "NO", None, "NO", None, 1), ("locked", "BOOL", "YES", None, "NO", None, 2)]
+            elif s.startswith("SHOW CREATE"):
+                self.rows = [("databasechangeloglock", create)]
+            elif "TABLE_CONSTRAINTS" in s:
+                self.rows = [("pk_databasechangeloglock",)]
+            elif s.startswith("SHOW INDEXES"):
+                self.description = D("index_name", "non_unique", "column_name", "direction", "storing", "implicit")
+                self.rows = [("pk_databasechangeloglock", False, "id", "ASC", False, False),
+                             ("pk_databasechangeloglock", False, "locked", "N/A", True, False)]
+            elif s.startswith("SHOW CONSTRAINTS"):
+                self.description = D("constraint_name", "constraint_type", "details")
+                self.rows = [("pk_databasechangeloglock", "PRIMARY KEY", "PRIMARY KEY (id ASC)")]
+            else:
+                self.rows = []
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    t = _introspect_table(_Cur(), "public", "databasechangeloglock")
+    assert t.primary_key == ["id"] and t.indexes == []

@@ -329,6 +329,17 @@ def _introspect_table(cur, schema: str, name: str) -> Table:
     for c in columns:
         c.virtual = c.name in virtual
 
+    # the primary index's name comes from the PRIMARY KEY constraint: tools like Liquibase name it
+    # e.g. pk_<table>, not CockroachDB's default <table>_pkey
+    cur.execute(
+        "SELECT constraint_name FROM information_schema.table_constraints "
+        "WHERE table_schema = %s AND table_name = %s AND constraint_type = 'PRIMARY KEY'",
+        (schema, name),
+    )
+    row = cur.fetchone()
+    pk_name = row[0] if row else None
+    is_primary = lambda n: n == pk_name if pk_name else (n.endswith("_pkey") or n == "primary")  # noqa: E731
+
     cur.execute(f'SHOW INDEXES FROM "{schema}"."{name}"')
     cols = [d.name for d in cur.description]
     idx: dict[str, Index] = {}
@@ -339,14 +350,14 @@ def _introspect_table(cur, schema: str, name: str) -> Table:
         if r.get("implicit"):
             # implicit columns of the primary index are partitioning prefixes (crdb_region);
             # implicit columns of secondary indexes are the PK suffix - ignore those
-            if (iname.endswith("_pkey") or iname == "primary") and not r.get("storing") \
+            if is_primary(iname) and not r.get("storing") \
                     and r["column_name"] not in implicit_key:
                 implicit_key.append(r["column_name"])
             continue
         i = idx.setdefault(
             iname,
             Index(name=iname, columns=[], unique=not r["non_unique"],
-                  primary=(iname.endswith("_pkey") or iname == "primary")),
+                  primary=is_primary(iname)),
         )
         if r.get("storing"):
             i.storing.append(r["column_name"])
